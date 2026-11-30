@@ -2690,7 +2690,8 @@ fn decode_ledger_ticket_height(encoded: u64) -> Option<u64> {
 
 /// Public RFC 8032 test-vector secret behind `GENESIS_MINER`. It lives in this adapter,
 /// not the consensus core, because only the bootstrap below spends it. Every network pins
-/// `GENESIS_MINER`, so it works on each.
+/// `GENESIS_MINER`, so it works on each. Anyone else holding this public secret can spend the
+/// output too, so the bootstrap only succeeds while nobody has taken it first.
 const GENESIS_SECRET: [u8; 32] = [
     0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
     0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,

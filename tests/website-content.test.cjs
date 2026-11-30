@@ -21,7 +21,7 @@ test('public protocol copy uses Heartbeat, Ledger, and expenditure vocabulary', 
     'Heartbeat Chain',
     'Ledger Chain',
     'Proof of Expenditure',
-    'mainnet',
+    'Mainnet · live',
     '9444',
   ]) {
     assert.match(combined, new RegExp(expected));

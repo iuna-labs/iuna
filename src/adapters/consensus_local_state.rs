@@ -262,6 +262,8 @@ mod tests {
             load_p2p(directory.path()).unwrap(),
             P2pPreference::default()
         );
+        // The listener binds this port unless --p2p or saved settings say otherwise.
+        assert_eq!(P2pPreference::default().bind_port, chain_params().p2p_port);
         let public = P2pPreference {
             public_enabled: true,
             bind_port: 9555,

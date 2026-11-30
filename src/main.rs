@@ -860,9 +860,6 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Option<O
     if options.network == Network::Testnet && !data_dir_configured {
         options.data_dir = options.data_dir.join("testnet");
     }
-    if !options.p2p_addr_configured {
-        options.p2p_addr.set_port(options.network.params().p2p_port);
-    }
     if options.no_bootstrap_peers {
         options.bootstrap_peers.clear();
     } else if options.bootstrap_peers.is_empty() {
@@ -973,8 +970,9 @@ mod tests {
         assert_eq!(mainnet.network, Network::Mainnet);
         assert_eq!(testnet.network, Network::Testnet);
         assert_eq!(testnet.data_dir, mainnet.data_dir.join("testnet"));
-        assert_eq!(mainnet.p2p_addr.port(), 9444);
-        assert_eq!(testnet.p2p_addr.port(), 19444);
+        // The listener's default port, through P2pPreference::default.
+        assert_eq!(Network::Mainnet.params().p2p_port, 9444);
+        assert_eq!(Network::Testnet.params().p2p_port, 19444);
         assert_eq!(
             testnet.bootstrap_peers,
             known_nodes(KNOWN_TESTNET_NODES).unwrap()
