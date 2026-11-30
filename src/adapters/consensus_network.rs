@@ -1838,7 +1838,7 @@ mod tests {
     use super::*;
     use crate::{
         adapters::consensus_store::ConsensusChainStore,
-        consensus::{CandidateHeader, Chain, GENESIS_TIMESTAMP, PROTOCOL_VERSION, merkle_root},
+        consensus::{CandidateHeader, Chain, PROTOCOL_VERSION, chain_params, merkle_root},
     };
 
     #[test]
@@ -2220,14 +2220,15 @@ mod tests {
         let registry = PeerRegistry::default();
         let (commands, mut received) = mpsc::unbounded_channel();
         *registry.commands.write().unwrap() = Some(commands);
-        let hello = Hello::new(0, crate::consensus::GENESIS_HASH).with_known_peers(vec![
-            "87.215.225.115:9444".to_owned(),
-            "127.0.0.1:9444".to_owned(),
-            "192.168.1.20:9444".to_owned(),
-            "198.18.0.1:9444".to_owned(),
-            "[2001:db8::1]:9444".to_owned(),
-            "peer.example:9444".to_owned(),
-        ]);
+        let hello =
+            Hello::new(0, crate::consensus::chain_params().genesis_hash).with_known_peers(vec![
+                "87.215.225.115:9444".to_owned(),
+                "127.0.0.1:9444".to_owned(),
+                "192.168.1.20:9444".to_owned(),
+                "198.18.0.1:9444".to_owned(),
+                "[2001:db8::1]:9444".to_owned(),
+                "peer.example:9444".to_owned(),
+            ]);
 
         registry.discover_hello_peers(&hello, None, &mut 8);
 
@@ -2248,7 +2249,8 @@ mod tests {
         let addresses = (0..MAX_HELLO_PEERS as u8)
             .map(|netgroup| format!("87.{netgroup}.1.1:9444"))
             .collect::<Vec<_>>();
-        let hello = Hello::new(0, crate::consensus::GENESIS_HASH).with_known_peers(addresses);
+        let hello = Hello::new(0, crate::consensus::chain_params().genesis_hash)
+            .with_known_peers(addresses);
         let mut budget = MAX_DISCOVERED_PEERS_PER_SESSION;
 
         registry.discover_hello_peers(&hello, None, &mut budget);
@@ -2269,7 +2271,7 @@ mod tests {
         let registry = PeerRegistry::default();
         let (commands, _received) = mpsc::unbounded_channel();
         *registry.commands.write().unwrap() = Some(commands);
-        let hello = Hello::new(0, crate::consensus::GENESIS_HASH).with_known_peers(
+        let hello = Hello::new(0, crate::consensus::chain_params().genesis_hash).with_known_peers(
             (0..MAX_HELLO_PEERS)
                 .map(|port| format!("87.215.{port}.1:{}", 9_444 + port))
                 .collect(),
@@ -2332,7 +2334,7 @@ mod tests {
         assert!(!PeerRegistry::default().is_own_nonce(second.nonce));
         let default = "0.0.0.0:9444".parse::<PeerAddress>().unwrap();
         let public = "87.215.225.115:9444";
-        let hello = Hello::new(0, crate::consensus::GENESIS_HASH)
+        let hello = Hello::new(0, crate::consensus::chain_params().genesis_hash)
             .with_known_peers(vec![public.to_owned(), "87.215.225.116:9444".to_owned()]);
 
         // The session that dialled `public` received this node's own nonce.
@@ -2400,7 +2402,7 @@ mod tests {
         let (commands, _received) = mpsc::unbounded_channel();
         *registry.commands.write().unwrap() = Some(commands);
         let own = "87.215.225.115:9444".parse::<PeerAddress>().unwrap();
-        let hello = Hello::new(0, crate::consensus::GENESIS_HASH)
+        let hello = Hello::new(0, crate::consensus::chain_params().genesis_hash)
             .with_known_peers(vec![own.to_string(), "87.215.225.116:9444".to_owned()]);
 
         registry.discover_hello_peers(&hello, Some(&own), &mut 8);
@@ -2507,7 +2509,8 @@ mod tests {
         for height in 1..=3 {
             source
                 .mine_next(
-                    GENESIS_TIMESTAMP + height * crate::consensus::HEARTBEAT_TARGET_INTERVAL_SECS,
+                    chain_params().genesis_timestamp
+                        + height * crate::consensus::HEARTBEAT_TARGET_INTERVAL_SECS,
                     [91; 32],
                 )
                 .unwrap();
@@ -2530,7 +2533,7 @@ mod tests {
                 .handle(
                     &mut locked,
                     Envelope::Hello(Hello::new(remote.height, remote.tip)),
-                    GENESIS_TIMESTAMP,
+                    chain_params().genesis_timestamp,
                 )
                 .unwrap();
         }
@@ -2563,7 +2566,8 @@ mod tests {
         for height in 1..=3 {
             source
                 .mine_next(
-                    GENESIS_TIMESTAMP + height * crate::consensus::HEARTBEAT_TARGET_INTERVAL_SECS,
+                    chain_params().genesis_timestamp
+                        + height * crate::consensus::HEARTBEAT_TARGET_INTERVAL_SECS,
                     [91; 32],
                 )
                 .unwrap();
@@ -2589,7 +2593,7 @@ mod tests {
                 .handle(
                     &mut locked,
                     Envelope::Hello(Hello::new(remote.height, remote.tip)),
-                    GENESIS_TIMESTAMP,
+                    chain_params().genesis_timestamp,
                 )
                 .unwrap();
         }
@@ -2747,7 +2751,7 @@ mod tests {
         .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        let timestamp = unix_time_secs().max(GENESIS_TIMESTAMP + 1);
+        let timestamp = unix_time_secs().max(chain_params().genesis_timestamp + 1);
         let block = source.lock().await.mine_next(timestamp, [61; 32]).unwrap();
         source_network.broadcast_block(&block);
 

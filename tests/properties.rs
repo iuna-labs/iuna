@@ -9,7 +9,7 @@ use iuna::{
         wallet_commands::{TicketParameters, Wallet},
     },
     consensus::{
-        GENESIS_TIMESTAMP, HEARTBEAT_TARGET_INTERVAL_SECS, Hash, INITIAL_LEDGER_SUBSIDY,
+        HEARTBEAT_TARGET_INTERVAL_SECS, Hash, INITIAL_LEDGER_SUBSIDY, chain_params,
         minimum_ticket_budget,
     },
 };
@@ -82,7 +82,7 @@ async fn three_nodes_regossip_persist_and_resume_a_heartbeat() {
     .await
     .unwrap();
 
-    let timestamp = GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS;
+    let timestamp = chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
     let block = source.lock().await.mine_next(timestamp, [61; 32]).unwrap();
     source_network.broadcast_block(&block);
 

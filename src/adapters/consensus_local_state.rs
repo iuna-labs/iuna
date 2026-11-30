@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::consensus::{Sidecar, TicketTransaction, Transaction};
+use crate::consensus::{Sidecar, TicketTransaction, Transaction, chain_params};
 
 /// A mempool snapshot is rebuilt from at most this many bytes; anything larger is ignored.
 const MAX_MEMPOOL_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -54,7 +54,7 @@ impl Default for P2pPreference {
     fn default() -> Self {
         Self {
             public_enabled: false,
-            bind_port: 9444,
+            bind_port: chain_params().p2p_port,
             public_address: None,
         }
     }
@@ -157,7 +157,7 @@ pub fn load_p2p(data_dir: &Path) -> Result<P2pPreference> {
             .and_then(serde_json::Value::as_u64)
             .and_then(|port| u16::try_from(port).ok())
             .filter(|port| *port > 0)
-            .unwrap_or(9444),
+            .unwrap_or(chain_params().p2p_port),
         public_address,
     })
 }

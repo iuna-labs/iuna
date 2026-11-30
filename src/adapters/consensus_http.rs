@@ -47,11 +47,10 @@ use crate::{
     consensus::{
         Address, Chain, ConsensusError, ConsensusState, GENESIS_MINER, GENESIS_REWARD,
         HEARTBEAT_TARGET_INTERVAL_SECS, Hash, HeartbeatBlock, LEDGER_TARGET_INTERVAL_HEARTBEATS,
-        MAX_TARGET, MAX_TICKET_DURATION, NETWORK_ID, NETWORK_NAME, OutPoint, PayoutBreakdown,
-        PublicKey, TicketTransaction, Transaction, address_from_public_key, block_payouts,
-        heartbeat_payout_id, ledger_settlement_id, minimum_ticket_budget, sidecar_winner,
-        split_transaction_fees, subsidy, tagged_hash, ticket_fee, ticket_input_state,
-        ticket_lifecycle_length,
+        MAX_TARGET, MAX_TICKET_DURATION, OutPoint, PayoutBreakdown, PublicKey, TicketTransaction,
+        Transaction, address_from_public_key, block_payouts, chain_params, heartbeat_payout_id,
+        ledger_settlement_id, minimum_ticket_budget, sidecar_winner, split_transaction_fees,
+        subsidy, tagged_hash, ticket_fee, ticket_input_state, ticket_lifecycle_length,
     },
 };
 
@@ -960,8 +959,8 @@ async fn public_stats(
     });
     tickets.truncate(PUBLIC_STATS_RANKING_LIMIT);
     Ok(Json(PublicStatsView {
-        network: NETWORK_ID,
-        network_name: NETWORK_NAME,
+        network: chain_params().id,
+        network_name: chain_params().name,
         app_version: env!("CARGO_PKG_VERSION"),
         heartbeat_height: tip.height,
         tip_hash: hex(&tip.tip),
@@ -1032,8 +1031,8 @@ async fn public_wallet_view(
         .map(|transaction| hex(&transaction.id()))
         .collect();
     Ok(Json(PublicWalletView {
-        network: NETWORK_ID,
-        network_name: NETWORK_NAME,
+        network: chain_params().id,
+        network_name: chain_params().name,
         heartbeat_height: chain.height,
         tip_timestamp: chain.tip_timestamp,
         tip_hash: hex(&chain.tip),
@@ -1104,8 +1103,8 @@ async fn public_wallet_addresses(
         .collect();
     let chain = node.chain().tip();
     Ok(Json(PublicWalletAddressesView {
-        network: NETWORK_ID,
-        network_name: NETWORK_NAME,
+        network: chain_params().id,
+        network_name: chain_params().name,
         heartbeat_height: chain.height,
         tip_timestamp: chain.tip_timestamp,
         tip_hash: hex(&chain.tip),
@@ -2441,8 +2440,8 @@ async fn status(State(state): State<ConsensusHttpState>) -> Json<OperatorStatus>
     });
     Json(OperatorStatus {
         app_version: env!("CARGO_PKG_VERSION"),
-        network: NETWORK_ID,
-        network_name: NETWORK_NAME,
+        network: chain_params().id,
+        network_name: chain_params().name,
         node_instance_id: state.node_instance_id.clone(),
         heartbeat_height: chain.height,
         tip_hash: hex(&chain.tip),
@@ -2690,8 +2689,8 @@ fn decode_ledger_ticket_height(encoded: u64) -> Option<u64> {
 }
 
 /// Public RFC 8032 test-vector secret behind `GENESIS_MINER`. It lives in this adapter,
-/// not the consensus core, because only the bootstrap below spends it; anyone can, so it
-/// is never used on another network.
+/// not the consensus core, because only the bootstrap below spends it. Every network pins
+/// `GENESIS_MINER`, so it works on each.
 const GENESIS_SECRET: [u8; 32] = [
     0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
     0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,
@@ -2712,16 +2711,13 @@ async fn ensure_bootstrap_ticket(
 }
 
 /// Spends the public genesis output into the first Ledger ticket for `mining_public_key`, so a
-/// fresh candidate chain can start its Ledger without anyone holding coins yet. It does nothing
+/// fresh chain can start its Ledger without anyone holding coins yet. It does nothing
 /// once any ticket exists, is pending or the genesis output has moved, so the HTTP toggle and
 /// the miner loop (which also covers mining resumed from a saved preference) can both call it.
 pub fn submit_bootstrap_ticket<R: ChainRepository>(
     node: &mut Node<R>,
     mining_public_key: PublicKey,
 ) -> anyhow::Result<Option<TicketTransaction>> {
-    if NETWORK_ID != "iuna-mainnet-candidate" {
-        return Ok(None);
-    }
     let chain = node.chain().tip();
     let genesis_owner = address_from_public_key(&GENESIS_MINER);
     if chain.minted != GENESIS_REWARD
@@ -3352,7 +3348,10 @@ mod tests {
             },
         )]);
 
-        let canonical = [crate::consensus::GENESIS_HASH, chain.tip().tip];
+        let canonical = [
+            crate::consensus::chain_params().genesis_hash,
+            chain.tip().tip,
+        ];
         let tip = chain.tip().tip;
         let (scanned, newest, cursor) = confirmed_wallet_activity(
             &chain,
@@ -3383,7 +3382,7 @@ mod tests {
         assert_eq!(activity_start(&canonical, tip, Some(0)), None);
         assert_eq!(
             activity_start(&canonical, tip, Some(1)),
-            Some(crate::consensus::GENESIS_HASH)
+            Some(crate::consensus::chain_params().genesis_hash)
         );
         assert_eq!(activity_start(&canonical, tip, Some(2)), Some(tip));
         assert_eq!(activity_start(&canonical, tip, Some(u64::MAX)), Some(tip));
@@ -3475,8 +3474,8 @@ mod tests {
             .await
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(json["network"], NETWORK_ID);
-        assert_eq!(json["network_name"], NETWORK_NAME);
+        assert_eq!(json["network"], chain_params().id);
+        assert_eq!(json["network_name"], chain_params().name);
         assert_eq!(json["heartbeat_height"], 0);
         assert_eq!(json["ledger_blocks"], 0);
         assert_eq!(json["wallet_unlocked"], false);
@@ -3984,8 +3983,8 @@ mod tests {
             .await
             .unwrap();
         let stats: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(stats["network"], NETWORK_ID);
-        assert_eq!(stats["network_name"], NETWORK_NAME);
+        assert_eq!(stats["network"], chain_params().id);
+        assert_eq!(stats["network_name"], chain_params().name);
         assert_eq!(stats["window"], "week");
         assert_eq!(stats["holders"], 1);
         assert_eq!(

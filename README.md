@@ -64,6 +64,13 @@ unlocks the encrypted local wallet. Management is available directly on the
 loopback-only interface; the operator guide explains the security model for
 other deployments.
 
+`--network testnet` runs a node on the testnet instead: a separate chain whose
+coins have no value, for trying things out. It keeps its own chain, wallet and
+settings in `~/.iuna/testnet`, uses P2P port `19444` and starts from the peers
+in `KNOWN_TESTNET_NODES.txt`. The desktop app switches between the two networks
+from the network menu at the top right. A node of each network can run on the
+same host; give one of them another `--http` address.
+
 The public browser-wallet API is disabled by default. Public nodes can opt in
 with a separate listener, for example `--wallet-endpoint 0.0.0.0:18662`; never
 expose the operator listener as a substitute. The local Compose bootstrap and

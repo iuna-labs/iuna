@@ -21,9 +21,8 @@ use sha2::{Digest, Sha256};
 
 use crate::app::consensus_node::ChainRepository;
 use crate::consensus::{
-    Chain, ConsensusState, GENESIS_HASH, Hash, Heartbeat, HeartbeatBlock,
-    MAX_HEARTBEAT_BLOCK_BYTES, MAX_LEDGER_SIDECAR_BYTES, NETWORK_ID, OutPoint, Output,
-    StateArchive, TrackedTicket,
+    Chain, ConsensusState, Hash, Heartbeat, HeartbeatBlock, MAX_HEARTBEAT_BLOCK_BYTES,
+    MAX_LEDGER_SIDECAR_BYTES, OutPoint, Output, StateArchive, TrackedTicket, chain_params,
 };
 
 const SCHEMA: &str = r#"
@@ -238,7 +237,7 @@ fn save_chain(transaction: &Transaction<'_>, chain: &Chain) -> Result<()> {
     let genesis = chain
         .canonical_block_at_height(0)
         .context("chain has no genesis block")?;
-    if genesis.hash() != GENESIS_HASH {
+    if genesis.hash() != chain_params().genesis_hash {
         bail!("refusing to persist a chain with an unknown genesis");
     }
     let common_height = stored_common_height(transaction, chain)?;
@@ -272,8 +271,8 @@ fn save_chain(transaction: &Transaction<'_>, chain: &Chain) -> Result<()> {
              network_id = excluded.network_id, genesis_hash = excluded.genesis_hash, \
              height = excluded.height, tip_hash = excluded.tip_hash",
             params![
-                NETWORK_ID,
-                GENESIS_HASH.as_slice(),
+                chain_params().id,
+                chain_params().genesis_hash.as_slice(),
                 tip.height,
                 tip.tip.as_slice()
             ],
@@ -325,8 +324,8 @@ fn load_chain(connection: &Connection, mut chain: Chain) -> Result<Option<Chain>
     let Some((network, genesis_hash, stored_height, stored_tip)) = metadata else {
         return Ok(None);
     };
-    if network != NETWORK_ID || genesis_hash.as_slice() != GENESIS_HASH {
-        bail!("stored chain does not identify {NETWORK_ID}");
+    if network != chain_params().id || genesis_hash.as_slice() != chain_params().genesis_hash {
+        bail!("stored chain does not identify {}", chain_params().name);
     }
 
     // The replay writes checkpoints through its own connection, which an open read would block.
@@ -339,7 +338,7 @@ fn load_chain(connection: &Connection, mut chain: Chain) -> Result<Option<Chain>
     for block in blocks {
         let height = block.header.height;
         if height == 0 {
-            if block.hash() != GENESIS_HASH {
+            if block.hash() != chain_params().genesis_hash {
                 bail!("stored genesis does not match the pinned block");
             }
         } else {
@@ -546,14 +545,14 @@ fn read_blocks(connection: &Connection) -> Result<Vec<HeartbeatBlock>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consensus::{GENESIS_TIMESTAMP, HEARTBEAT_TARGET_INTERVAL_SECS, mine_child};
+    use crate::consensus::{HEARTBEAT_TARGET_INTERVAL_SECS, chain_params, mine_child};
     use tempfile::tempdir;
 
     fn two_block_chain(miner: u8) -> Chain {
         let mut chain = Chain::from_genesis().unwrap();
         let block = mine_child(
             chain.tip(),
-            GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS,
+            chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
             [miner; 32],
             Vec::new(),
             None,
@@ -562,15 +561,18 @@ mod tests {
         .0;
         assert!(
             chain
-                .submit(block, GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS,)
+                .submit(
+                    block,
+                    chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+                )
                 .unwrap()
         );
         chain
     }
 
     fn append_block(chain: &mut Chain, miner: u8) {
-        let timestamp =
-            GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS * (chain.tip().height + 1);
+        let timestamp = chain_params().genesis_timestamp
+            + HEARTBEAT_TARGET_INTERVAL_SECS * (chain.tip().height + 1);
         let block = mine_child(chain.tip(), timestamp, [miner; 32], Vec::new(), None)
             .unwrap()
             .0;
@@ -594,7 +596,7 @@ mod tests {
         let store = ConsensusChainStore::open(directory.path().join("chain.sqlite3")).unwrap();
         let mut chain = Chain::from_genesis().unwrap();
         // Accepted when the clock was ahead of where it is now.
-        let timestamp = GENESIS_TIMESTAMP + 10 * 365 * 24 * 60 * 60;
+        let timestamp = chain_params().genesis_timestamp + 10 * 365 * 24 * 60 * 60;
         let block = mine_child(chain.tip(), timestamp, [26; 32], Vec::new(), None)
             .unwrap()
             .0;
@@ -840,7 +842,7 @@ BEGIN SELECT RAISE(FAIL, 'stored chain prefix was deleted'); END;
         };
         let header = HeartbeatHeader {
             protocol_version: u16::MAX,
-            network: NETWORK_ID.to_string(),
+            network: chain_params().id.to_string(),
             height: u64::MAX,
             parent: Some([0xff; 32]),
             timestamp: u64::MAX,

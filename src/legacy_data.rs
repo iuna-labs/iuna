@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use iuna::consensus::{GENESIS_HASH, NETWORK_ID};
+use iuna::consensus::chain_params;
 
 const LEGACY_CHAIN_TABLES: &[&str] = &[
     "chain_snapshots",
@@ -115,7 +115,9 @@ fn is_legacy_chain(path: &Path) -> Result<bool> {
             .optional()
             .context("checking existing chain metadata")?;
         if let Some((network, genesis)) = identity {
-            return Ok(network != NETWORK_ID || genesis.as_slice() != GENESIS_HASH);
+            return Ok(
+                network != chain_params().id || genesis.as_slice() != chain_params().genesis_hash
+            );
         }
     }
     LEGACY_CHAIN_TABLES

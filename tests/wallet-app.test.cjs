@@ -429,7 +429,7 @@ test('browser wallet signs for the pinned production genesis', () => {
   const [, documented] = source('docs/protocol.md').match(/genesis hash: `([0-9a-f]{64})`/);
   assert.ok(source('wallet/wallet-core.js').includes(`hexBytes("${documented}")`));
   assert.equal(JSON.parse(source('tests/vectors/browser_wallet_transaction.json')).genesis_hash, documented);
-  const pinned = source('src/consensus.rs').match(/#\[cfg\(not\(any\(test, feature = "e2e"\)\)\)\]\npub const GENESIS_HASH: Hash = \[([^\]]+)\]/);
+  const pinned = source('src/consensus.rs').match(/pub const MAINNET: ChainParams = ChainParams \{[^}]*?#\[cfg\(not\(any\(test, feature = "e2e"\)\)\)\]\n    genesis_hash: \[([^\]]+)\]/);
   const bytes = pinned[1].match(/0x[0-9a-f]{2}/g).map((byte) => byte.slice(2)).join('');
   assert.equal(bytes, documented);
 });

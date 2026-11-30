@@ -1191,8 +1191,8 @@ mod tests {
 
     use super::*;
     use crate::consensus::{
-        GENESIS_MINER, GENESIS_REWARD, GENESIS_TIMESTAMP, HEARTBEAT_TARGET_INTERVAL_SECS,
-        INITIAL_LEDGER_SUBSIDY, Input, Output, TicketInput, minimum_ticket_budget,
+        GENESIS_MINER, GENESIS_REWARD, HEARTBEAT_TARGET_INTERVAL_SECS, INITIAL_LEDGER_SUBSIDY,
+        Input, Output, TicketInput, chain_params, minimum_ticket_budget,
     };
 
     const GENESIS_SECRET: [u8; 32] = [
@@ -1309,7 +1309,7 @@ mod tests {
         let repository = MemoryRepository::default();
         let mut node = Node::open(repository.clone()).unwrap();
         node.mine_block(
-            GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS,
+            chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
             [31; 32],
             Vec::new(),
             None,
@@ -1340,12 +1340,18 @@ mod tests {
         let block = node
             .prepare_next()
             .unwrap()
-            .mine(GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS, [32; 32])
+            .mine(
+                chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+                [32; 32],
+            )
             .unwrap();
         let block_hash = block.hash();
         assert!(
-            node.submit_block(block, GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS)
-                .is_err()
+            node.submit_block(
+                block,
+                chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS
+            )
+            .is_err()
         );
         assert_eq!(node.status(), before);
         assert!(node.chain().block(&block_hash).is_none());
@@ -1360,8 +1366,11 @@ mod tests {
         node.submit_transaction(transaction).unwrap();
 
         let before = crate::consensus::signature_verifications();
-        node.mine_next(GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS, [44; 32])
-            .unwrap();
+        node.mine_next(
+            chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+            [44; 32],
+        )
+        .unwrap();
 
         assert_eq!(node.pending_transaction_count(), 1);
         assert_eq!(crate::consensus::signature_verifications(), before);
@@ -1385,11 +1394,17 @@ mod tests {
         let ticket = signed_genesis_ticket(&competing);
         competing.submit_ticket(ticket).unwrap();
         let block = competing
-            .mine_next(GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS, [44; 32])
+            .mine_next(
+                chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+                [44; 32],
+            )
             .unwrap();
         assert!(
-            node.submit_block(block, GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS)
-                .unwrap()
+            node.submit_block(
+                block,
+                chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS
+            )
+            .unwrap()
         );
 
         assert_eq!(node.pending_transaction_count(), 0);
@@ -1402,7 +1417,7 @@ mod tests {
         let mut fork = Node::open(MemoryRepository::default()).unwrap();
         assert!(!node.address_used(&address_from_public_key(&[44; 32])));
 
-        let first = GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let first = chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
         node.mine_next(first, [44; 32]).unwrap();
         assert!(node.address_used(&address_from_public_key(&[44; 32])));
         node.mine_next(first + HEARTBEAT_TARGET_INTERVAL_SECS, [45; 32])
@@ -1437,8 +1452,11 @@ mod tests {
 
         let ticket = signed_genesis_ticket(&node);
         node.submit_ticket(ticket).unwrap();
-        node.mine_next(GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS, [44; 32])
-            .unwrap();
+        node.mine_next(
+            chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+            [44; 32],
+        )
+        .unwrap();
         let tip = node.chain().tip().clone();
         let (holders, top) = node.top_balances();
         let spendable: u64 = tip.utxos.values().map(|output| output.value).sum();
@@ -1506,7 +1524,10 @@ mod tests {
         assert_eq!(node.submit_ticket(ticket).unwrap(), 1);
 
         let block = node
-            .mine_next(GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS, [44; 32])
+            .mine_next(
+                chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+                [44; 32],
+            )
             .unwrap();
 
         assert_eq!(block.tickets.len(), 1);
@@ -1519,7 +1540,7 @@ mod tests {
         let mut node = Node::open(MemoryRepository::default()).unwrap();
         let ticket = signed_genesis_ticket(&node);
         node.submit_ticket(ticket.clone()).unwrap();
-        let first = GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let first = chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
         let mined = node.mine_next(first, [44; 32]).unwrap();
         assert_eq!(mined.tickets, std::slice::from_ref(&ticket));
 
@@ -1552,7 +1573,7 @@ mod tests {
         };
         let mut node = Node::open(MemoryRepository::default()).unwrap();
         assert_eq!(*node.canonical_hashes(), canonical(&node));
-        let first = GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let first = chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
         node.mine_next(first, [44; 32]).unwrap();
         let held = node.canonical_hashes();
         assert_eq!(*held, canonical(&node));
@@ -1807,7 +1828,7 @@ mod tests {
         let lottery_ticket_id = lottery_ticket.id();
         node.submit_ticket(lottery_ticket).unwrap();
 
-        let mut timestamp = GENESIS_TIMESTAMP;
+        let mut timestamp = chain_params().genesis_timestamp;
         let winner = loop {
             timestamp += HEARTBEAT_TARGET_INTERVAL_SECS;
             node.mine_next(timestamp, GENESIS_MINER).unwrap();

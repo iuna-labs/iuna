@@ -35,7 +35,7 @@ use iuna::{
         mining_policy::{automatic_ticket_budget, recommended_ticket_budget},
         wallet_commands::TicketParameters,
     },
-    consensus::{LEDGER_TARGET_INTERVAL_HEARTBEATS, NETWORK_NAME},
+    consensus::{LEDGER_TARGET_INTERVAL_HEARTBEATS, Network, chain_params, select_network},
 };
 use tokio::{
     net::TcpListener,
@@ -46,6 +46,7 @@ mod legacy_data;
 
 #[derive(Debug, Eq, PartialEq)]
 struct Options {
+    network: Network,
     data_dir: PathBuf,
     http_addr: SocketAddr,
     /// Host names a non-loopback `--http` listener answers besides IP addresses and localhost.
@@ -60,6 +61,7 @@ struct Options {
 
 /// Public nodes a fresh node starts from, so it finds the network before anyone types an address.
 const KNOWN_NODES: &str = include_str!("../KNOWN_NODES.txt");
+const KNOWN_TESTNET_NODES: &str = include_str!("../KNOWN_TESTNET_NODES.txt");
 
 fn known_nodes(text: &str) -> Result<Vec<PeerAddress>> {
     text.lines()
@@ -72,6 +74,7 @@ fn known_nodes(text: &str) -> Result<Vec<PeerAddress>> {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            network: Network::Mainnet,
             data_dir: default_data_dir(),
             http_addr: "127.0.0.1:8080"
                 .parse()
@@ -93,6 +96,7 @@ async fn main() -> Result<()> {
         print_help();
         return Ok(());
     };
+    select_network(options.network).map_err(anyhow::Error::msg)?;
     raise_open_file_limit();
     std::fs::create_dir_all(&options.data_dir)
         .with_context(|| format!("creating data directory {}", options.data_dir.display()))?;
@@ -224,7 +228,7 @@ async fn main() -> Result<()> {
         ),
         None => None,
     };
-    println!("IUNA node · {NETWORK_NAME}");
+    println!("IUNA node · {}", chain_params().name);
     println!("operator API: http://{http_addr}/api/status");
     if operator_token_hash.is_some() {
         println!("management UI: http://{http_addr}/ (operator token)");
@@ -790,12 +794,19 @@ async fn run_ledger_miner(
 
 fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Option<Options>> {
     let mut options = Options::default();
+    let mut data_dir_configured = false;
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "-h" | "--help" => return Ok(None),
+            "--network" => {
+                options.network = value(&mut arguments, "--network")?
+                    .parse()
+                    .map_err(anyhow::Error::msg)?;
+            }
             "--data-dir" => {
                 options.data_dir = PathBuf::from(value(&mut arguments, "--data-dir")?);
+                data_dir_configured = true;
             }
             "--http" => {
                 options.http_addr = value(&mut arguments, "--http")?
@@ -844,10 +855,21 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Option<O
             _ => bail!("unknown option {argument}; use --help"),
         }
     }
+    // Testnet keeps its own chain, wallet and settings, so the two networks never mix and a host
+    // can run a node of each.
+    if options.network == Network::Testnet && !data_dir_configured {
+        options.data_dir = options.data_dir.join("testnet");
+    }
+    if !options.p2p_addr_configured {
+        options.p2p_addr.set_port(options.network.params().p2p_port);
+    }
     if options.no_bootstrap_peers {
         options.bootstrap_peers.clear();
     } else if options.bootstrap_peers.is_empty() {
-        options.bootstrap_peers = known_nodes(KNOWN_NODES)?;
+        options.bootstrap_peers = known_nodes(match options.network {
+            Network::Mainnet => KNOWN_NODES,
+            Network::Testnet => KNOWN_TESTNET_NODES,
+        })?;
     }
     Ok(Some(options))
 }
@@ -869,17 +891,21 @@ fn default_data_dir() -> PathBuf {
 
 fn print_help() {
     println!(
-        "IUNA node · {NETWORK_NAME}\n\n\
+        "IUNA node\n\n\
          Usage: iuna [options]\n\n\
-         --data-dir PATH   Chain and screen-data directory (default ~/.iuna)\n\
+         --network NAME    mainnet or testnet (default mainnet)\n\
+         --data-dir PATH   Chain and screen-data directory (default ~/.iuna, and\n\
+                           ~/.iuna/testnet on testnet)\n\
          --http ADDRESS    Operator HTTP address (default 127.0.0.1:8080)\n\
          --http-host NAME  Host name a non-loopback --http listener answers, such as an\n\
                            ingress name; may be repeated (IP addresses always work)\n\
          --wallet-endpoint ADDRESS  Opt-in public wallet API on a separate listener\n\
-         --p2p ADDRESS     P2P listen address (overrides saved public-node settings)\n\
+         --p2p ADDRESS     P2P listen address (overrides saved public-node settings;\n\
+                           default port 9444, or 19444 on testnet)\n\
          --peer ADDRESS    Outbound peer, IP:port or host:port; may be repeated\n\
          --bootstrap-peer ADDRESS  Outbound peer added once to peers.json; may be repeated\n\
-                           (default: the nodes in KNOWN_NODES.txt)\n\
+                           (default: the nodes in KNOWN_NODES.txt, or\n\
+                           KNOWN_TESTNET_NODES.txt on testnet)\n\
          --no-bootstrap-peers  Start without bootstrap peers, as for a private network\n\
          -h, --help        Show this help\n\
 \n\
@@ -906,12 +932,15 @@ mod tests {
     #[cfg(not(feature = "e2e"))]
     #[test]
     fn production_genesis_is_pinned_at_the_proof_of_work_limit() {
-        use iuna::consensus::{GENESIS_HASH, MAX_TARGET, pinned_genesis};
+        use iuna::consensus::{MAX_TARGET, Network, pinned_genesis_for};
 
-        let (genesis, state) = pinned_genesis().unwrap();
-        assert_eq!(genesis.hash(), GENESIS_HASH);
-        assert_eq!(genesis.header.target, MAX_TARGET);
-        assert_eq!(state.tip_target, MAX_TARGET);
+        for network in Network::ALL {
+            let params = network.params();
+            let (genesis, state) = pinned_genesis_for(params).unwrap();
+            assert_eq!(genesis.hash(), params.genesis_hash);
+            assert_eq!(genesis.header.target, MAX_TARGET);
+            assert_eq!(state.tip_target, MAX_TARGET);
+        }
         // 26 leading zero bits: one ~60-second Heartbeat for a single ~1 MH/s CPU thread.
         assert_eq!(&MAX_TARGET[..4], &[0x00, 0x00, 0x00, 0x3f]);
     }
@@ -919,13 +948,43 @@ mod tests {
     #[cfg(feature = "e2e")]
     #[test]
     fn e2e_genesis_uses_the_fast_proof_of_work_limit() {
-        use iuna::consensus::{GENESIS_HASH, MAX_TARGET, pinned_genesis};
+        use iuna::consensus::{MAX_TARGET, Network, pinned_genesis_for};
 
-        let (genesis, state) = pinned_genesis().unwrap();
-        assert_eq!(genesis.hash(), GENESIS_HASH);
-        assert_eq!(genesis.header.target, MAX_TARGET);
-        assert_eq!(state.tip_target, MAX_TARGET);
+        for network in Network::ALL {
+            let params = network.params();
+            let (genesis, state) = pinned_genesis_for(params).unwrap();
+            assert_eq!(genesis.hash(), params.genesis_hash);
+            assert_eq!(genesis.header.target, MAX_TARGET);
+            assert_eq!(state.tip_target, MAX_TARGET);
+        }
         assert_eq!(&MAX_TARGET[..2], &[0x00, 0x0f]);
+    }
+
+    #[test]
+    fn testnet_keeps_its_own_directory_port_and_bootstrap_nodes() {
+        let parse = |arguments: &[&str]| {
+            parse_options(arguments.iter().map(|argument| argument.to_string()))
+                .unwrap()
+                .unwrap()
+        };
+
+        let mainnet = parse(&[]);
+        let testnet = parse(&["--network", "testnet"]);
+        assert_eq!(mainnet.network, Network::Mainnet);
+        assert_eq!(testnet.network, Network::Testnet);
+        assert_eq!(testnet.data_dir, mainnet.data_dir.join("testnet"));
+        assert_eq!(mainnet.p2p_addr.port(), 9444);
+        assert_eq!(testnet.p2p_addr.port(), 19444);
+        assert_eq!(
+            testnet.bootstrap_peers,
+            known_nodes(KNOWN_TESTNET_NODES).unwrap()
+        );
+        assert_ne!(testnet.bootstrap_peers, mainnet.bootstrap_peers);
+
+        let explicit = parse(&["--data-dir", "state", "--network", "iuna-testnet"]);
+        assert_eq!(explicit.data_dir, PathBuf::from("state"));
+        assert_eq!(explicit.network, Network::Testnet);
+        assert!(parse_options(["--network".to_owned(), "devnet".to_owned()]).is_err());
     }
 
     #[test]

@@ -935,8 +935,7 @@ fn hex(bytes: &Hash) -> String {
 mod tests {
     use super::*;
     use crate::consensus::{
-        GENESIS_TIMESTAMP, HEARTBEAT_TARGET_INTERVAL_SECS, TrackedTicket, mine_child,
-        pinned_genesis,
+        HEARTBEAT_TARGET_INTERVAL_SECS, TrackedTicket, chain_params, mine_child, pinned_genesis,
     };
 
     #[test]
@@ -993,7 +992,8 @@ mod tests {
         let store = ConsensusUiStore::open(directory.path().join("ui.sqlite3")).unwrap();
         let mut chain = Chain::from_genesis().unwrap();
         for (height, miner) in [(1, 92), (2, 93), (3, 92)] {
-            let timestamp = GENESIS_TIMESTAMP + height * HEARTBEAT_TARGET_INTERVAL_SECS;
+            let timestamp =
+                chain_params().genesis_timestamp + height * HEARTBEAT_TARGET_INTERVAL_SECS;
             let block = mine_child(chain.tip(), timestamp, [miner; 32], Vec::new(), None)
                 .unwrap()
                 .0;
@@ -1030,7 +1030,8 @@ mod tests {
         );
 
         for (height, miner) in [(1, 81), (2, 82), (3, 81), (4, 83)] {
-            let timestamp = GENESIS_TIMESTAMP + height * HEARTBEAT_TARGET_INTERVAL_SECS;
+            let timestamp =
+                chain_params().genesis_timestamp + height * HEARTBEAT_TARGET_INTERVAL_SECS;
             let block = mine_child(chain.tip(), timestamp, [miner; 32], Vec::new(), None)
                 .unwrap()
                 .0;
@@ -1073,7 +1074,8 @@ mod tests {
         let store = ConsensusUiStore::open(directory.path().join("ui.sqlite3")).unwrap();
         let mut chain = Chain::from_genesis().unwrap();
         for height in 1..=4 {
-            let timestamp = GENESIS_TIMESTAMP + height * HEARTBEAT_TARGET_INTERVAL_SECS;
+            let timestamp =
+                chain_params().genesis_timestamp + height * HEARTBEAT_TARGET_INTERVAL_SECS;
             let block = mine_child(chain.tip(), timestamp, [91; 32], Vec::new(), None)
                 .unwrap()
                 .0;
@@ -1097,7 +1099,7 @@ mod tests {
         let store = ConsensusUiStore::open(&path).unwrap();
         let mut chain = Chain::from_genesis().unwrap();
         let genesis = chain.tip().clone();
-        let timestamp = GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let timestamp = chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
         let (left, _) = mine_child(&genesis, timestamp, [71; 32], Vec::new(), None).unwrap();
         let (right, right_state) =
             mine_child(&genesis, timestamp, [72; 32], Vec::new(), None).unwrap();
@@ -1160,7 +1162,7 @@ mod tests {
         let path = directory.path().join("ui.sqlite3");
         let store = ConsensusUiStore::open(&path).unwrap();
         let mut chain = Chain::from_genesis().unwrap();
-        let first_timestamp = GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let first_timestamp = chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
         let first = mine_child(chain.tip(), first_timestamp, [81; 32], Vec::new(), None)
             .unwrap()
             .0;

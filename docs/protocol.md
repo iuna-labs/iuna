@@ -42,6 +42,18 @@ This is still experimental. The rules below describe the mainnet protocol, which
 
 The genesis miner key is the public RFC 8032 test key. Its secret is public too, so anyone can spend the genesis output. The first miner's node does exactly that to fund the first ticket.
 
+## Testnet Parameters
+
+The testnet is a separate chain for trying things out. Its coins have no value and it may be restarted from a new genesis. It follows every mainnet rule above except:
+
+- network name and network ID: `iuna-testnet`;
+- genesis nonce: `32969314`;
+- genesis hash: `000000343fb8b4999c9c2385dd5d3bd146c1699162a334db77e8cce9f8be15fe`;
+- genesis timestamp: `1795996800`;
+- default P2P port: `19444` (mainnet uses `9444`).
+
+Because headers and signatures commit to the network ID and genesis hash, blocks and signed transactions of one network are invalid on the other.
+
 Unit tests use regtest-like parameters (a 12-bit proof-of-work limit) so they can mine many blocks quickly.
 
 ## Amounts

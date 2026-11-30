@@ -430,8 +430,8 @@ mod tests {
             wallet_commands::{TicketParameters, Wallet},
         },
         consensus::{
-            Chain, GENESIS_TIMESTAMP, HEARTBEAT_TARGET_INTERVAL_SECS, INITIAL_LEDGER_SUBSIDY,
-            OutPoint, Output, PROTOCOL_VERSION, TicketInput, TicketTransaction, Transaction,
+            Chain, HEARTBEAT_TARGET_INTERVAL_SECS, INITIAL_LEDGER_SUBSIDY, OutPoint, Output,
+            PROTOCOL_VERSION, TicketInput, TicketTransaction, Transaction, chain_params,
             minimum_ticket_budget,
         },
     };
@@ -467,7 +467,7 @@ mod tests {
                     Envelope::Inventory {
                         block_hashes: vec![[1; 32]],
                     },
-                    GENESIS_TIMESTAMP,
+                    chain_params().genesis_timestamp,
                 )
                 .is_err()
         );
@@ -567,7 +567,7 @@ mod tests {
                     )
                     .unwrap();
                 node.mine_block(
-                    GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS,
+                    chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
                     [31; 32],
                     vec![ticket],
                     None,
@@ -585,7 +585,7 @@ mod tests {
                 node.submit_transaction(transaction.clone()).unwrap();
                 for height in 2..=7 {
                     node.mine_next(
-                        GENESIS_TIMESTAMP + height * HEARTBEAT_TARGET_INTERVAL_SECS,
+                        chain_params().genesis_timestamp + height * HEARTBEAT_TARGET_INTERVAL_SECS,
                         [31; 32],
                     )
                     .unwrap();
@@ -596,7 +596,7 @@ mod tests {
                 }
                 let block = node
                     .mine_next(
-                        GENESIS_TIMESTAMP + 8 * HEARTBEAT_TARGET_INTERVAL_SECS,
+                        chain_params().genesis_timestamp + 8 * HEARTBEAT_TARGET_INTERVAL_SECS,
                         [31; 32],
                     )
                     .unwrap();
@@ -621,7 +621,10 @@ mod tests {
         let repository = MemoryRepository::default();
         let mut source = Node::open(repository).unwrap();
         let block = source
-            .mine_next(GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS, [51; 32])
+            .mine_next(
+                chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+                [51; 32],
+            )
             .unwrap();
         let mut target = Node::open(MemoryRepository::default()).unwrap();
         let mut source_session = PeerSession::default();
@@ -629,7 +632,7 @@ mod tests {
         source_session
             .handle(
                 &mut source,
-                Envelope::Hello(Hello::new(0, crate::consensus::GENESIS_HASH)),
+                Envelope::Hello(Hello::new(0, crate::consensus::chain_params().genesis_hash)),
                 block.header.timestamp,
             )
             .unwrap();
@@ -669,7 +672,10 @@ mod tests {
     fn compact_heartbeat_without_sidecar_is_reconstructed() {
         let mut source = Node::open(MemoryRepository::default()).unwrap();
         let block = source
-            .mine_next(GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS, [52; 32])
+            .mine_next(
+                chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+                [52; 32],
+            )
             .unwrap();
         let mut target = Node::open(MemoryRepository::default()).unwrap();
         let mut session = PeerSession::default();
@@ -698,7 +704,7 @@ mod tests {
         for height in 1..=9 {
             source
                 .mine_next(
-                    GENESIS_TIMESTAMP + height * HEARTBEAT_TARGET_INTERVAL_SECS,
+                    chain_params().genesis_timestamp + height * HEARTBEAT_TARGET_INTERVAL_SECS,
                     [53; 32],
                 )
                 .unwrap();
@@ -711,7 +717,7 @@ mod tests {
         source_session
             .handle(
                 &mut source,
-                Envelope::Hello(Hello::new(0, crate::consensus::GENESIS_HASH)),
+                Envelope::Hello(Hello::new(0, crate::consensus::chain_params().genesis_hash)),
                 now,
             )
             .unwrap();
@@ -757,7 +763,7 @@ mod tests {
         let mut node = Node::open(MemoryRepository::default()).unwrap();
         for height in 1..=height {
             node.mine_next(
-                GENESIS_TIMESTAMP + height * HEARTBEAT_TARGET_INTERVAL_SECS,
+                chain_params().genesis_timestamp + height * HEARTBEAT_TARGET_INTERVAL_SECS,
                 miner,
             )
             .unwrap();
@@ -999,7 +1005,7 @@ mod tests {
             .handle(
                 &mut node,
                 Envelope::Hello(Hello::new(status.height, status.tip)),
-                GENESIS_TIMESTAMP,
+                chain_params().genesis_timestamp,
             )
             .unwrap();
 
@@ -1025,7 +1031,7 @@ mod tests {
                 Envelope::Tickets {
                     tickets: vec![ticket],
                 },
-                GENESIS_TIMESTAMP,
+                chain_params().genesis_timestamp,
             )
             .unwrap();
 

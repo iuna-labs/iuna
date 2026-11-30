@@ -8,9 +8,9 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::consensus::{
-    CandidateHeader, GENESIS_HASH, Hash, HeartbeatBlock, HeartbeatHeader,
-    MAX_HEARTBEAT_BLOCK_BYTES, NETWORK_ID, PROTOCOL_VERSION, Sidecar, TicketTransaction,
-    Transaction, merkle_root, tagged_hash,
+    CandidateHeader, Hash, HeartbeatBlock, HeartbeatHeader, MAX_HEARTBEAT_BLOCK_BYTES,
+    PROTOCOL_VERSION, Sidecar, TicketTransaction, Transaction, chain_params, merkle_root,
+    tagged_hash,
 };
 
 pub const MAX_WIRE_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -50,8 +50,8 @@ impl Hello {
     pub fn new(height: u64, tip_hash: Hash) -> Self {
         Self {
             protocol_version: PROTOCOL_VERSION,
-            network_id: NETWORK_ID.to_owned(),
-            genesis_hash: GENESIS_HASH,
+            network_id: chain_params().id.to_owned(),
+            genesis_hash: chain_params().genesis_hash,
             height,
             tip_hash,
             listen_addr: None,
@@ -77,10 +77,13 @@ impl Hello {
 
     pub fn validate(&self) -> Result<()> {
         if self.protocol_version != PROTOCOL_VERSION
-            || self.network_id != NETWORK_ID
-            || self.genesis_hash != GENESIS_HASH
+            || self.network_id != chain_params().id
+            || self.genesis_hash != chain_params().genesis_hash
         {
-            bail!("peer does not speak the pinned {NETWORK_ID} protocol");
+            bail!(
+                "peer does not speak the pinned {} protocol",
+                chain_params().id
+            );
         }
         if self.known_peers.len() > MAX_HELLO_PEERS
             || self.known_peers.iter().any(|address| address.len() > 128)
@@ -133,7 +136,7 @@ impl CompactBlock {
         // The header's work does not cover the tickets, so a peer could pad them up to the line
         // limit and have the node keep that while it waits for missing transactions. Check them
         // against the block size and the header's commitment before anything is kept.
-        if self.header.network != NETWORK_ID {
+        if self.header.network != chain_params().id {
             bail!("compact block belongs to another network");
         }
         let ticket_bytes = self.tickets.iter().try_fold(0usize, |total, ticket| {
@@ -259,11 +262,11 @@ pub fn short_transaction_id(block_hash: Hash, transaction_id: Hash) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consensus::{Chain, GENESIS_TIMESTAMP, HEARTBEAT_TARGET_INTERVAL_SECS, mine_child};
+    use crate::consensus::{Chain, HEARTBEAT_TARGET_INTERVAL_SECS, chain_params, mine_child};
 
     #[test]
     fn hello_is_bound_to_network_and_genesis() {
-        let hello = Hello::new(0, GENESIS_HASH);
+        let hello = Hello::new(0, chain_params().genesis_hash);
         assert!(hello.validate().is_ok());
         let mut foreign = hello;
         foreign.genesis_hash = [0; 32];
@@ -275,8 +278,8 @@ mod tests {
         let tip = [9_u8; 32];
         let old = serde_json::json!({
             "protocol_version": PROTOCOL_VERSION,
-            "network_id": NETWORK_ID,
-            "genesis_hash": GENESIS_HASH,
+            "network_id": chain_params().id,
+            "genesis_hash": chain_params().genesis_hash,
             "height": 7,
             "tip_hash": tip,
         });
@@ -313,7 +316,7 @@ mod tests {
         let chain = Chain::from_genesis().unwrap();
         let (block, _) = mine_child(
             chain.tip(),
-            GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS,
+            chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
             [41; 32],
             Vec::new(),
             None,
@@ -331,7 +334,7 @@ mod tests {
         let chain = Chain::from_genesis().unwrap();
         let (block, _) = mine_child(
             chain.tip(),
-            GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS,
+            chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
             [41; 32],
             Vec::new(),
             None,

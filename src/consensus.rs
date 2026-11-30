@@ -26,11 +26,6 @@ pub type PublicKey = [u8; 32];
 /// The key itself is revealed only by the spending input.
 pub type Address = [u8; 32];
 
-/// The wire identifier of iuna mainnet. Every header and signature commits to it, so it is frozen:
-/// mainnet started as the candidate network and kept its chain, and with it this identifier.
-pub const NETWORK_ID: &str = "iuna-mainnet-candidate";
-/// The name people see for [`NETWORK_ID`].
-pub const NETWORK_NAME: &str = "iuna-mainnet";
 pub const PROTOCOL_VERSION: u16 = 3;
 pub const UNITS_PER_IUNA: Amount = 100_000_000;
 pub const MAX_MONEY: Amount = 4_207_680_100_000_000;
@@ -54,9 +49,8 @@ pub const TICKET_CONFIRMATIONS: u64 = 6;
 pub const WINNER_WINDOW: u64 = 3;
 pub const MIN_TICKET_BUDGET: Amount = 1_000_000;
 pub const LEDGER_GENESIS_ANCHOR: Hash = *b"IUNA-LEDGER-GENESIS-ANCHOR-v1...";
-pub const GENESIS_TIMESTAMP: u64 = 1_794_077_841;
 /// RFC 8032 test-vector public key. Its secret is public, so anyone can spend the genesis output.
-/// The candidate relies on that to fund the first ticket; a real mainnet needs a controlled key.
+/// Both networks rely on that to fund their first ticket.
 pub const GENESIS_MINER: PublicKey = [
     0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
     0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
@@ -75,22 +69,136 @@ pub const MAX_TARGET: Hash = [
     0x00, 0x0f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 ];
-/// Pinned like Bitcoin's genesis block, so nodes never mine it at startup. Re-pin with
-/// [`search_genesis_nonce`] whenever a genesis field or [`MAX_TARGET`] changes.
-#[cfg(not(any(test, feature = "e2e")))]
-pub const GENESIS_NONCE: u64 = 44_762_545;
-#[cfg(not(any(test, feature = "e2e")))]
-pub const GENESIS_HASH: Hash = [
-    0x00, 0x00, 0x00, 0x15, 0xff, 0x94, 0x62, 0x4a, 0x51, 0xc0, 0x5e, 0x7b, 0xf5, 0x3e, 0x0b, 0x83,
-    0x7b, 0xaf, 0x10, 0x5d, 0x9c, 0xf2, 0x8d, 0x0a, 0xf4, 0x99, 0x55, 0xf1, 0xa8, 0xb2, 0x4f, 0xdb,
-];
-#[cfg(any(test, feature = "e2e"))]
-pub const GENESIS_NONCE: u64 = 2_400;
-#[cfg(any(test, feature = "e2e"))]
-pub const GENESIS_HASH: Hash = [
-    0x00, 0x09, 0x1d, 0x92, 0x9c, 0x05, 0x00, 0x40, 0x33, 0x7c, 0xf7, 0x2e, 0x17, 0xce, 0x02, 0x70,
-    0xff, 0xd2, 0xeb, 0x2a, 0xf5, 0x70, 0xf6, 0xc4, 0x10, 0x5a, 0xb3, 0x5f, 0x72, 0xa4, 0x2e, 0x6f,
-];
+
+/// A network a node can run on. A node runs on exactly one, chosen at startup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Network {
+    Mainnet,
+    Testnet,
+}
+
+impl Network {
+    pub const ALL: [Self; 2] = [Self::Mainnet, Self::Testnet];
+
+    pub fn params(self) -> &'static ChainParams {
+        match self {
+            Self::Mainnet => &MAINNET,
+            Self::Testnet => &TESTNET,
+        }
+    }
+
+    /// The short name used on the command line and in saved preferences.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mainnet => "mainnet",
+            Self::Testnet => "testnet",
+        }
+    }
+}
+
+impl std::str::FromStr for Network {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|network| network.as_str() == value || network.params().name == value)
+            .ok_or_else(|| format!("unknown network {value}; use mainnet or testnet"))
+    }
+}
+
+/// Everything that tells one network's chain apart from another's. The networks share every other
+/// consensus rule.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ChainParams {
+    pub network: Network,
+    /// The wire identifier. Every header and signature commits to it, so it never changes.
+    pub id: &'static str,
+    /// The name people see.
+    pub name: &'static str,
+    pub genesis_timestamp: u64,
+    /// Pinned like Bitcoin's genesis block, so nodes never mine it at startup. Re-pin with
+    /// [`search_genesis_nonce`] whenever a genesis field or [`MAX_TARGET`] changes.
+    pub genesis_nonce: u64,
+    pub genesis_hash: Hash,
+    /// The P2P port a node listens on and announces unless told otherwise. Not a consensus rule,
+    /// but different ports let one host run a node of each network.
+    pub p2p_port: u16,
+}
+
+/// Mainnet started as the candidate network and kept its chain, and with it the wire identifier
+/// `iuna-mainnet-candidate`.
+pub const MAINNET: ChainParams = ChainParams {
+    network: Network::Mainnet,
+    id: "iuna-mainnet-candidate",
+    name: "iuna-mainnet",
+    genesis_timestamp: 1_794_077_841,
+    p2p_port: 9444,
+    #[cfg(not(any(test, feature = "e2e")))]
+    genesis_nonce: 44_762_545,
+    #[cfg(not(any(test, feature = "e2e")))]
+    genesis_hash: [
+        0x00, 0x00, 0x00, 0x15, 0xff, 0x94, 0x62, 0x4a, 0x51, 0xc0, 0x5e, 0x7b, 0xf5, 0x3e, 0x0b,
+        0x83, 0x7b, 0xaf, 0x10, 0x5d, 0x9c, 0xf2, 0x8d, 0x0a, 0xf4, 0x99, 0x55, 0xf1, 0xa8, 0xb2,
+        0x4f, 0xdb,
+    ],
+    #[cfg(any(test, feature = "e2e"))]
+    genesis_nonce: 2_400,
+    #[cfg(any(test, feature = "e2e"))]
+    genesis_hash: [
+        0x00, 0x09, 0x1d, 0x92, 0x9c, 0x05, 0x00, 0x40, 0x33, 0x7c, 0xf7, 0x2e, 0x17, 0xce, 0x02,
+        0x70, 0xff, 0xd2, 0xeb, 0x2a, 0xf5, 0x70, 0xf6, 0xc4, 0x10, 0x5a, 0xb3, 0x5f, 0x72, 0xa4,
+        0x2e, 0x6f,
+    ],
+};
+
+/// A separate chain for trying things out. Its coins have no value and it may be restarted from a
+/// new genesis.
+pub const TESTNET: ChainParams = ChainParams {
+    network: Network::Testnet,
+    id: "iuna-testnet",
+    name: "iuna-testnet",
+    genesis_timestamp: 1_795_996_800,
+    p2p_port: 19444,
+    #[cfg(not(any(test, feature = "e2e")))]
+    genesis_nonce: 32_969_314,
+    #[cfg(not(any(test, feature = "e2e")))]
+    genesis_hash: [
+        0x00, 0x00, 0x00, 0x34, 0x3f, 0xb8, 0xb4, 0x99, 0x9c, 0x9c, 0x23, 0x85, 0xdd, 0x5d, 0x3b,
+        0xd1, 0x46, 0xc1, 0x69, 0x91, 0x62, 0xa3, 0x34, 0xdb, 0x77, 0xe8, 0xcc, 0xe9, 0xf8, 0xbe,
+        0x15, 0xfe,
+    ],
+    #[cfg(any(test, feature = "e2e"))]
+    genesis_nonce: 6_881,
+    #[cfg(any(test, feature = "e2e"))]
+    genesis_hash: [
+        0x00, 0x00, 0x96, 0x58, 0x54, 0x14, 0x7b, 0xad, 0xc3, 0x25, 0x98, 0xb3, 0x42, 0x4b, 0xfb,
+        0xaf, 0xe1, 0x52, 0x15, 0x5e, 0xc1, 0x83, 0x98, 0xda, 0x0a, 0xc7, 0x89, 0xa7, 0x91, 0xff,
+        0x1b, 0x86,
+    ],
+};
+
+static SELECTED_NETWORK: std::sync::OnceLock<Network> = std::sync::OnceLock::new();
+
+/// Chooses the network for this process, like Bitcoin Core's `SelectParams`. A node calls it once
+/// at startup, before anything reads [`chain_params`].
+pub fn select_network(network: Network) -> std::result::Result<(), String> {
+    let selected = *SELECTED_NETWORK.get_or_init(|| network);
+    if selected == network {
+        Ok(())
+    } else {
+        Err(format!(
+            "this process already runs on {}",
+            selected.params().name
+        ))
+    }
+}
+
+/// The parameters of the network this process runs on; mainnet unless [`select_network`] chose
+/// another.
+pub fn chain_params() -> &'static ChainParams {
+    SELECTED_NETWORK.get_or_init(|| Network::Mainnet).params()
+}
 
 const ZERO_HASH: Hash = [0; 32];
 
@@ -143,10 +251,13 @@ struct SigningScope<'a> {
 }
 
 impl SigningScope<'static> {
-    const NETWORK: Self = Self {
-        network_id: NETWORK_ID,
-        genesis_hash: &GENESIS_HASH,
-    };
+    fn network() -> Self {
+        let params = chain_params();
+        Self {
+            network_id: params.id,
+            genesis_hash: &params.genesis_hash,
+        }
+    }
 }
 
 /// Input values are signed so a wallet that was told a wrong value by its node produces an invalid
@@ -247,7 +358,7 @@ impl Transaction {
         }
         Ok(SigningDigests::new(
             b"IUNA-TX-SIGN-v1",
-            SigningScope::NETWORK,
+            SigningScope::network(),
             &self.canonical(false),
             input_values,
         ))
@@ -318,7 +429,7 @@ impl TicketTransaction {
         }
         Ok(SigningDigests::new(
             b"IUNA-TICKET-SIGN-v1",
-            SigningScope::NETWORK,
+            SigningScope::network(),
             &self.canonical(false),
             input_values,
         ))
@@ -376,8 +487,8 @@ impl CandidateHeader {
 
     pub fn signing_digest(&self) -> Hash {
         let mut out = Vec::new();
-        put_bytes(&mut out, NETWORK_ID.as_bytes());
-        out.extend_from_slice(&GENESIS_HASH);
+        put_bytes(&mut out, chain_params().id.as_bytes());
+        out.extend_from_slice(&chain_params().genesis_hash);
         out.extend_from_slice(&self.canonical(false));
         tagged_hash(b"IUNA-LEDGER-CANDIDATE-SIGN-v1", &out)
     }
@@ -636,7 +747,7 @@ impl Chain {
             chainwork: BTreeMap::from([(state.tip, state.chainwork.clone())]),
             blocks: BTreeMap::from([(genesis.hash(), genesis)]),
             states: BTreeMap::from([(state.tip, state)]),
-            active_tip: GENESIS_HASH,
+            active_tip: chain_params().genesis_hash,
             state_window: STATE_WINDOW,
             state_checkpoint_interval: STATE_CHECKPOINT_INTERVAL,
             archive: None,
@@ -799,7 +910,7 @@ impl Chain {
             .parent
             .and_then(|hash| self.known_header(&hash))
             .ok_or(ConsensusError::Invalid("unknown block parent"))?;
-        if header.protocol_version != PROTOCOL_VERSION || header.network != NETWORK_ID {
+        if header.protocol_version != PROTOCOL_VERSION || header.network != chain_params().id {
             return Err(ConsensusError::Invalid("wrong protocol or network"));
         }
         if header.height != next_height(parent.height)? {
@@ -1511,11 +1622,19 @@ pub fn block_work(target: &Hash) -> Result<BigUint> {
 /// Construct and validate the special height-zero block.  The caller mines the returned header
 /// by varying its nonce and then calls this function once more with that nonce.
 pub fn validate_genesis(block: &HeartbeatBlock, now: u64) -> Result<ConsensusState> {
+    validate_genesis_for(chain_params(), block, now)
+}
+
+fn validate_genesis_for(
+    params: &ChainParams,
+    block: &HeartbeatBlock,
+    now: u64,
+) -> Result<ConsensusState> {
     if block.header.protocol_version != PROTOCOL_VERSION
-        || block.header.network != NETWORK_ID
+        || block.header.network != params.id
         || block.header.height != 0
         || block.header.parent.is_some()
-        || block.header.timestamp != GENESIS_TIMESTAMP
+        || block.header.timestamp != params.genesis_timestamp
         || block.header.miner_public_key != GENESIS_MINER
         || block.header.target != MAX_TARGET
         || block.header.timestamp > now.saturating_add(MAX_FUTURE_TIME_SECS)
@@ -1562,7 +1681,7 @@ pub fn validate_genesis(block: &HeartbeatBlock, now: u64) -> Result<ConsensusSta
         return Err(ConsensusError::Invalid("invalid genesis state root"));
     }
     let hash = block.hash();
-    if hash != GENESIS_HASH {
+    if hash != params.genesis_hash {
         return Err(ConsensusError::Invalid(
             "genesis hash does not identify this network",
         ));
@@ -1581,12 +1700,14 @@ pub fn validate_genesis(block: &HeartbeatBlock, now: u64) -> Result<ConsensusSta
     Ok(state)
 }
 
-fn genesis_template(timestamp: u64, miner_public_key: PublicKey) -> Result<HeartbeatBlock> {
+fn genesis_template(params: &ChainParams) -> Result<HeartbeatBlock> {
+    let timestamp = params.genesis_timestamp;
+    let miner_public_key = GENESIS_MINER;
     let payout_commitment = tagged_hash(b"IUNA-HEARTBEAT-PAYOUT-v1", &GENESIS_REWARD.to_be_bytes());
     let mut block = HeartbeatBlock {
         header: HeartbeatHeader {
             protocol_version: PROTOCOL_VERSION,
-            network: NETWORK_ID.to_owned(),
+            network: params.id.to_owned(),
             height: 0,
             parent: None,
             timestamp,
@@ -1631,16 +1752,20 @@ fn genesis_template(timestamp: u64, miner_public_key: PublicKey) -> Result<Heart
 }
 
 pub fn pinned_genesis() -> Result<(HeartbeatBlock, ConsensusState)> {
-    let mut block = genesis_template(GENESIS_TIMESTAMP, GENESIS_MINER)?;
-    block.header.nonce = GENESIS_NONCE;
-    let state = validate_genesis(&block, GENESIS_TIMESTAMP)?;
+    pinned_genesis_for(chain_params())
+}
+
+pub fn pinned_genesis_for(params: &ChainParams) -> Result<(HeartbeatBlock, ConsensusState)> {
+    let mut block = genesis_template(params)?;
+    block.header.nonce = params.genesis_nonce;
+    let state = validate_genesis_for(params, &block, params.genesis_timestamp)?;
     Ok((block, state))
 }
 
-/// Search the genesis nonce from scratch. Only needed to re-pin
-/// [`GENESIS_NONCE`] and [`GENESIS_HASH`] after a parameter change.
-pub fn search_genesis_nonce(workers: usize) -> Result<(u64, Hash)> {
-    let mut block = genesis_template(GENESIS_TIMESTAMP, GENESIS_MINER)?;
+/// Search the genesis nonce from scratch. Only needed to re-pin a network's
+/// [`ChainParams::genesis_nonce`] and [`ChainParams::genesis_hash`] after a parameter change.
+pub fn search_genesis_nonce(params: &ChainParams, workers: usize) -> Result<(u64, Hash)> {
+    let mut block = genesis_template(params)?;
     if !mine_nonce_with_workers(
         &mut block.header,
         workers.max(1),
@@ -1811,7 +1936,7 @@ fn mine_child_until_with_counter(
     let mut block = HeartbeatBlock {
         header: HeartbeatHeader {
             protocol_version: PROTOCOL_VERSION,
-            network: NETWORK_ID.to_owned(),
+            network: chain_params().id.to_owned(),
             height,
             parent: Some(parent.tip),
             timestamp,
@@ -1983,7 +2108,7 @@ fn mine_nonce_with_workers(
 
 fn validate_header_shell(parent: &ConsensusState, block: &HeartbeatBlock, now: u64) -> Result<()> {
     let header = &block.header;
-    if header.protocol_version != PROTOCOL_VERSION || header.network != NETWORK_ID {
+    if header.protocol_version != PROTOCOL_VERSION || header.network != chain_params().id {
         return Err(ConsensusError::Invalid("wrong protocol or network"));
     }
     if header.height != next_height(parent.height)? || header.parent != Some(parent.tip) {
@@ -2984,8 +3109,14 @@ mod tests {
             TicketTransaction::id,
         );
         let (_, genesis) = pinned_genesis().unwrap();
-        let (mut honest, _) =
-            mine_child(&genesis, GENESIS_TIMESTAMP + 60, [56; 32], Vec::new(), None).unwrap();
+        let (mut honest, _) = mine_child(
+            &genesis,
+            chain_params().genesis_timestamp + 60,
+            [56; 32],
+            Vec::new(),
+            None,
+        )
+        .unwrap();
         honest.header.tickets_root = merkle_root(
             &tickets
                 .iter()
@@ -3044,8 +3175,14 @@ mod tests {
             transactions,
         };
         let (_, genesis) = pinned_genesis().unwrap();
-        let (mut honest, _) =
-            mine_child(&genesis, GENESIS_TIMESTAMP + 60, [57; 32], Vec::new(), None).unwrap();
+        let (mut honest, _) = mine_child(
+            &genesis,
+            chain_params().genesis_timestamp + 60,
+            [57; 32],
+            Vec::new(),
+            None,
+        )
+        .unwrap();
         honest.header.candidate_hash = Some(sidecar.header.hash());
         honest.sidecar = Some(sidecar);
         assert_eq!(check_body_commitments(&honest), Ok(()));
@@ -3402,8 +3539,30 @@ mod tests {
     }
 
     #[test]
+    fn networks_have_their_own_identity_and_genesis() {
+        assert_eq!(chain_params(), &MAINNET);
+        assert_eq!(MAINNET.name, "iuna-mainnet");
+        assert_eq!(TESTNET.id, "iuna-testnet");
+        let (mainnet, _) = pinned_genesis_for(&MAINNET).unwrap();
+        let (testnet, _) = pinned_genesis_for(&TESTNET).unwrap();
+        assert_eq!(testnet.header.network, TESTNET.id);
+        assert_ne!(testnet.hash(), mainnet.hash());
+        // A block of one network is no genesis of the other.
+        assert!(validate_genesis_for(&TESTNET, &mainnet, u64::MAX).is_err());
+        assert!(validate_genesis_for(&MAINNET, &testnet, u64::MAX).is_err());
+        for network in Network::ALL {
+            assert_eq!(network.as_str().parse::<Network>(), Ok(network));
+            assert_eq!(network.params().name.parse::<Network>(), Ok(network));
+            assert_eq!(network.params().network, network);
+        }
+        assert!("iuna-mainnet-candidate".parse::<Network>().is_err());
+        assert_eq!(select_network(Network::Mainnet), Ok(()));
+        assert!(select_network(Network::Testnet).is_err());
+    }
+
+    #[test]
     fn frozen_parameters_match_the_protocol() {
-        assert_eq!(NETWORK_ID, "iuna-mainnet-candidate");
+        assert_eq!(MAINNET.id, "iuna-mainnet-candidate");
         assert_eq!(UNITS_PER_IUNA, 100_000_000);
         assert_eq!(MAX_MONEY, 4_207_680_100_000_000);
         assert_eq!(HEARTBEAT_TARGET_INTERVAL_SECS, 60);
@@ -3604,7 +3763,7 @@ mod tests {
     #[test]
     fn mined_empty_chain_preserves_supply_and_chainwork() {
         let (genesis, genesis_state) = pinned_genesis().unwrap();
-        assert_eq!(genesis.header.network, NETWORK_ID);
+        assert_eq!(genesis.header.network, chain_params().id);
         assert_eq!(genesis_state.monetary_total().unwrap(), GENESIS_REWARD);
         let (_, child_state) = mine_child(
             &genesis_state,
@@ -3624,7 +3783,7 @@ mod tests {
     fn equal_work_keeps_tip_and_next_block_resolves_fork() {
         let mut chain = Chain::from_genesis().unwrap();
         let genesis = chain.tip().clone();
-        let timestamp = GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let timestamp = chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
         let (left, _) = mine_child(&genesis, timestamp, [2; 32], Vec::new(), None).unwrap();
         let (right, right_state) =
             mine_child(&genesis, timestamp, [3; 32], Vec::new(), None).unwrap();
@@ -3679,7 +3838,7 @@ mod tests {
             .to_vec();
         let (_, state) = mine_child(
             &genesis,
-            GENESIS_TIMESTAMP + HEARTBEAT_TARGET_INTERVAL_SECS,
+            chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
             [11; 32],
             vec![ticket],
             None,
@@ -3805,12 +3964,16 @@ mod tests {
     fn shared_digest_prefix_matches_hashing_each_input_in_full() {
         let unsigned = b"unsigned transaction bytes";
         let values = [3, 1_000, u64::MAX];
-        let digests =
-            SigningDigests::new(b"IUNA-TX-SIGN-v1", SigningScope::NETWORK, unsigned, &values);
+        let digests = SigningDigests::new(
+            b"IUNA-TX-SIGN-v1",
+            SigningScope::network(),
+            unsigned,
+            &values,
+        );
         for index in 0..values.len() {
             let mut full = Vec::new();
-            put_bytes(&mut full, NETWORK_ID.as_bytes());
-            full.extend_from_slice(&GENESIS_HASH);
+            put_bytes(&mut full, chain_params().id.as_bytes());
+            full.extend_from_slice(&chain_params().genesis_hash);
             full.extend_from_slice(unsigned);
             for value in values {
                 put_u64(&mut full, value);
@@ -3828,14 +3991,14 @@ mod tests {
         let digest = |scope, values: &[Amount]| {
             signing_digest(b"IUNA-TX-SIGN-v1", scope, b"unsigned", values, 0).unwrap()
         };
-        let scoped = digest(SigningScope::NETWORK, &[100]);
-        assert_ne!(scoped, digest(SigningScope::NETWORK, &[10]));
+        let scoped = digest(SigningScope::network(), &[100]);
+        assert_ne!(scoped, digest(SigningScope::network(), &[10]));
         assert_ne!(
             scoped,
             digest(
                 SigningScope {
                     network_id: "iuna-mainnet",
-                    genesis_hash: &GENESIS_HASH,
+                    genesis_hash: &chain_params().genesis_hash,
                 },
                 &[100],
             )
@@ -3844,7 +4007,7 @@ mod tests {
             scoped,
             digest(
                 SigningScope {
-                    network_id: NETWORK_ID,
+                    network_id: chain_params().id,
                     genesis_hash: &[0; 32],
                 },
                 &[100],
@@ -3907,9 +4070,9 @@ mod tests {
         let mut state = ConsensusState {
             height: 9,
             tip: [13; 32],
-            tip_timestamp: GENESIS_TIMESTAMP + 90,
+            tip_timestamp: chain_params().genesis_timestamp + 90,
             tip_target: MAX_TARGET,
-            genesis_timestamp: GENESIS_TIMESTAMP,
+            genesis_timestamp: chain_params().genesis_timestamp,
             utxos: BTreeMap::new(),
             tickets: BTreeMap::new(),
             heartbeats: vec![deadline_heartbeat.clone(), younger_heartbeat.clone()],
@@ -3917,7 +4080,7 @@ mod tests {
             ledger_blocks: 0,
             minted: 0,
             chainwork: BigUint::zero(),
-            recent_timestamps: vec![GENESIS_TIMESTAMP + 90],
+            recent_timestamps: vec![chain_params().genesis_timestamp + 90],
         };
         let (winner, younger_winner) = (0u32..10_000)
             .find_map(|seed| {
@@ -3936,10 +4099,10 @@ mod tests {
             .expect("one ticket wins two consecutive lotteries");
         let header = HeartbeatHeader {
             protocol_version: PROTOCOL_VERSION,
-            network: NETWORK_ID.to_owned(),
+            network: chain_params().id.to_owned(),
             height: 10,
             parent: Some(state.tip),
-            timestamp: GENESIS_TIMESTAMP + 100,
+            timestamp: chain_params().genesis_timestamp + 100,
             target: MAX_TARGET,
             nonce: 0,
             miner_public_key: [14; 32],
@@ -4049,9 +4212,9 @@ mod tests {
         let mut state = ConsensusState {
             height: 8,
             tip: [34; 32],
-            tip_timestamp: GENESIS_TIMESTAMP + 80,
+            tip_timestamp: chain_params().genesis_timestamp + 80,
             tip_target: MAX_TARGET,
-            genesis_timestamp: GENESIS_TIMESTAMP,
+            genesis_timestamp: chain_params().genesis_timestamp,
             utxos: BTreeMap::from([(
                 point,
                 Output {
@@ -4065,7 +4228,7 @@ mod tests {
             ledger_blocks: 0,
             minted: 1_000 + tracked.budget,
             chainwork: BigUint::zero(),
-            recent_timestamps: vec![GENESIS_TIMESTAMP + 80],
+            recent_timestamps: vec![chain_params().genesis_timestamp + 80],
         };
         let winner = (0u32..10_000)
             .find_map(|seed| {
@@ -4156,7 +4319,7 @@ mod tests {
             let digest = signing_digest(
                 b"IUNA-TX-SIGN-v1",
                 SigningScope {
-                    network_id: NETWORK_ID,
+                    network_id: chain_params().id,
                     genesis_hash: &genesis,
                 },
                 &transaction.canonical(false),
@@ -4174,8 +4337,11 @@ mod tests {
         let (_, mut state) = pinned_genesis().unwrap();
         state.height = 10;
         state.tip_target = biguint_hash(parent_target).unwrap();
-        state.recent_timestamps = vec![GENESIS_TIMESTAMP, GENESIS_TIMESTAMP + solvetime];
-        state.tip_timestamp = GENESIS_TIMESTAMP + solvetime;
+        state.recent_timestamps = vec![
+            chain_params().genesis_timestamp,
+            chain_params().genesis_timestamp + solvetime,
+        ];
+        state.tip_timestamp = chain_params().genesis_timestamp + solvetime;
         BigUint::from_bytes_be(&expected_target(&state, 11).unwrap())
     }
 
@@ -4195,7 +4361,10 @@ mod tests {
         let (_, mut state) = pinned_genesis().unwrap();
         state.height = 10;
         state.tip_target = biguint_hash(&parent).unwrap();
-        state.recent_timestamps = vec![GENESIS_TIMESTAMP + half_life, GENESIS_TIMESTAMP + 60];
+        state.recent_timestamps = vec![
+            chain_params().genesis_timestamp + half_life,
+            chain_params().genesis_timestamp + 60,
+        ];
         assert_eq!(
             BigUint::from_bytes_be(&expected_target(&state, 11).unwrap()),
             &parent >> 1usize

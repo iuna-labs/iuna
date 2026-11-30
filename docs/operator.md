@@ -12,6 +12,11 @@ storage.
 
 ## Startup
 
+- `--network mainnet|testnet` picks the network; mainnet is the default. A
+  testnet node keeps its data in a `testnet` directory below the default data
+  directory, listens for P2P on port `19444` instead of `9444` and starts from
+  `KNOWN_TESTNET_NODES.txt`. The HTTP listener stays at `127.0.0.1:8080`, so
+  give one of two nodes on the same host another `--http` address.
 - `IUNA_WALLET_PASSWORD` optionally unlocks an existing encrypted wallet. It
   deliberately does not create one: new wallets must go through Initial Setup
   so their recovery phrase is shown and checked.
@@ -57,8 +62,10 @@ routes need no token, so polling never sends it.
 
 ## Read-only routes
 
-- `GET /api/status` returns Heartbeat, Ledger, mempool, wallet and management
-  availability. Wallet totals distinguish the complete confirmed balance from
+- `GET /api/status` returns `network`, the wire identifier of the node's network
+  (`iuna-mainnet-candidate` on mainnet, `iuna-testnet` on testnet), and
+  `network_name`, the name to show (`iuna-mainnet` or `iuna-testnet`). It also
+  returns Heartbeat, Ledger, mempool, wallet and management availability. Wallet totals distinguish the complete confirmed balance from
   the spendable balance after local mempool reservations.
   `management_requires_token` tells a browser whether it needs the operator
   token, and `pow_limit` is the easiest allowed target (difficulty 1), so
@@ -314,7 +321,7 @@ the session. Addresses are `IP:port` or `host:port`; a host name resolves on eve
 this way are saved in `peers.json` in the data directory and restored at the
 next start, next to any `--peer` arguments. `--bootstrap-peer` fills `peers.json`
 only when that file does not exist yet, so a removed bootstrap peer stays
-removed. Without it a node uses the peers in `KNOWN_NODES.txt`, so a fresh
+removed. Without it a node uses the peers in `KNOWN_NODES.txt` (`KNOWN_TESTNET_NODES.txt` on testnet), so a fresh
 node finds the network on its own; `--no-bootstrap-peers` turns that off for a
 private network. A node keeps at most `32` outbound
 peers.
