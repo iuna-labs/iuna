@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0d0f10">
-  <meta name="description" content="iuna is an experimental cryptocurrency where every coin spent on mining buys the same influence, and that influence has to be renewed.">
+  <meta name="description" content="iuna is a cryptocurrency where every coin spent on mining buys the same influence, and that influence has to be renewed.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://getiuna.org/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="manifest" href="/site.webmanifest">
   <meta property="og:title" content="iuna — Mining power that money can't hoard">
-  <meta property="og:description" content="An experimental cryptocurrency where every coin spent on mining buys the same influence, whether you hold a little or a lot.">
+  <meta property="og:description" content="A cryptocurrency where every coin spent on mining buys the same influence, whether you hold a little or a lot.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://getiuna.org/">
   <meta property="og:site_name" content="iuna">
@@ -38,7 +38,7 @@
           "@id": "https://getiuna.org/#website",
           "url": "https://getiuna.org/",
           "name": "iuna",
-          "description": "An experimental cryptocurrency combining a Proof-of-Work Heartbeat Chain with temporary Proof-of-Expenditure Ledger mining.",
+          "description": "A cryptocurrency combining a Proof-of-Work Heartbeat Chain with temporary Proof-of-Expenditure Ledger mining.",
           "inLanguage": "en"
         },
         {
@@ -50,7 +50,7 @@
           "applicationCategory": "FinanceApplication",
           "operatingSystem": "Linux, macOS, Windows",
           "isAccessibleForFree": true,
-          "description": "Experimental node and wallet software for testing the iuna Heartbeat and Ledger chains."
+          "description": "Node and wallet software for the iuna Heartbeat and Ledger chains."
         }
       ]
     }
@@ -595,7 +595,7 @@
     @keyframes chains-draw { 50% { filter: brightness(1.8); translate: 0 -4px; } }
     @keyframes chains-spark { 0% { top: 0; opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { top: 82px; opacity: 0; } }
 
-    /* Help test */
+    /* Run a node */
     .help-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); gap: clamp(28px, 5vw, 64px); align-items: start; }
     .checklist { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; counter-reset: task; }
     .checklist li { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 16px; border-top: 1px solid var(--line); padding: 22px 0; }
@@ -657,7 +657,6 @@
     .roadmap li.now .roadmap-status { color: var(--amber); }
     .roadmap h3 { font-size: 16px; }
     .roadmap p { font-size: 14px; line-height: 1.5; }
-    .roadmap-note { margin-top: 32px; color: var(--muted); font-size: 14px; }
 
     /* FAQ */
     .faq { max-width: 860px; border-top: 1px solid var(--line); }
@@ -756,7 +755,7 @@
       <nav class="nav" aria-label="Main">
         <a href="#why">Why iuna</a>
         <a href="#how">How it works</a>
-        <a href="#help">Help test</a>
+        <a href="#help">Run a node</a>
         <a href="#roadmap">Roadmap</a>
         <a href="#faq">FAQ</a>
         <span class="nav-sep" aria-hidden="true"></span>
@@ -769,7 +768,7 @@
         <nav class="menu-panel" aria-label="Main">
           <a href="#why">Why iuna</a>
           <a href="#how">How it works</a>
-          <a href="#help">Help test</a>
+          <a href="#help">Run a node</a>
           <a href="#roadmap">Roadmap</a>
           <a href="#faq">FAQ</a>
           <a href="https://stats.getiuna.org/">Stats</a>
@@ -882,8 +881,8 @@
             <p>Anyone can mine SHA-256 Heartbeats. Ticket budgets and Ledger fees reward the work they publish.</p>
           </div>
           <div class="principle amber">
-            <h3>An experiment, not a promise</h3>
-            <p>The design is public so its assumptions can be tested, challenged and improved with evidence.</p>
+            <h3>Built in the open</h3>
+            <p>Protocol, code and design are public. Anyone can check how iuna works and verify every rule for themselves.</p>
           </div>
         </div>
       </div>
@@ -931,9 +930,9 @@
     <section id="help">
       <div class="wrap">
         <div class="section-head">
-          <span class="kicker">Help test</span>
+          <span class="kicker">Run a node</span>
           <h2>The network needs independent nodes</h2>
-          <p>iuna can only be judged by running it. Every node on a different machine, network or operating system makes the network more honest.</p>
+          <p>Every node on a different machine, network or operating system makes iuna stronger and more decentralized.</p>
         </div>
         <div class="help-grid">
           <ol class="checklist">
@@ -986,7 +985,7 @@
       <div class="wrap">
         <div class="section-head">
           <span class="kicker">Roadmap</span>
-          <h2>Built in public, promoted only on evidence</h2>
+          <h2>Built in public</h2>
         </div>
         <ol class="roadmap" aria-label="iuna milestones">
           <li class="done">
@@ -1001,21 +1000,20 @@
           </li>
           <li class="done">
             <span class="roadmap-dot" aria-hidden="true">✓</span>
-            <span class="roadmap-status">Done</span>
-            <div><h3>Candidate mainnet</h3><p>Adversarial tests and independent nodes across many environments.</p></div>
+            <span class="roadmap-status">Live</span>
+            <div><h3>Mainnet</h3><p>Proven by independent nodes across many environments, now running as iuna mainnet next to a separate testnet.</p></div>
           </li>
           <li class="now">
             <span class="roadmap-dot" aria-hidden="true">4</span>
-            <span class="roadmap-status">Now · mainnet</span>
-            <div><h3>Mainnet</h3><p>The candidate chain continues as iuna mainnet, next to a separate testnet for experiments.</p></div>
+            <span class="roadmap-status">Now</span>
+            <div><h3>Hardening</h3><p>Security review and stable operation under real use.</p></div>
           </li>
           <li>
             <span class="roadmap-dot" aria-hidden="true">5</span>
-            <span class="roadmap-status">Ongoing</span>
-            <div><h3>Hardening</h3><p>Security review and stable operation under real use.</p></div>
+            <span class="roadmap-status">Next</span>
+            <div><h3>Trading</h3><p>Hash time-locked contracts (HTLCs) for trustless atomic swaps with other chains.</p></div>
           </li>
         </ol>
-        <p class="roadmap-note">These milestones are directional, not promises, and may change as the experiment develops.</p>
       </div>
     </section>
 
@@ -1028,7 +1026,7 @@
         <div class="faq">
           <details>
             <summary>Is this mainnet?</summary>
-            <p>Yes. The candidate chain carried forward unchanged and is now iuna mainnet. The protocol is young and remains experimental, so only hold what you can afford to lose. To experiment without real coins, switch your node to the testnet.</p>
+            <p>Yes. The candidate chain carried forward unchanged and is now iuna mainnet. To try things out without real coins, switch your node to the testnet.</p>
           </details>
           <details>
             <summary>Can I buy IUNA?</summary>
@@ -1062,7 +1060,7 @@
         <div class="closing">
           <span class="kicker">A network is its participants</span>
           <h2>Bring a node, a question, or a way to break it.</h2>
-          <p>Meet the people testing iuna, share what you observe, and help decide which evidence the candidate still needs.</p>
+          <p>Meet the people running iuna, share what you see, and help shape where the network goes next.</p>
           <div class="actions">
             <a class="button primary large" href="/downloads/">Download iuna</a>
             <a class="button discord large" href="https://discord.gg/wdk8cjkj2G" target="_blank" rel="noopener noreferrer"><svg class="button-icon" aria-hidden="true" focusable="false"><use href="#discord-icon"></use></svg><span>Join Discord</span></a>
@@ -1074,7 +1072,7 @@
 
   <footer class="footer">
     <div class="wrap footer-inner">
-      <span>iuna <span aria-hidden="true">·</span> an open cryptocurrency experiment</span>
+      <span>iuna <span aria-hidden="true">·</span> an open cryptocurrency</span>
       <nav aria-label="Footer">
         <a href="https://stats.getiuna.org/">Stats</a>
         <a href="https://wallet.getiuna.org/">Wallet</a>
