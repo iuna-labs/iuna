@@ -74,7 +74,7 @@ fn node_args<'a>(network: &'a str, known_nodes: &'a str) -> Vec<&'a str> {
 /// child proves that child owns the port, so the launcher never trusts whatever else listens there.
 const NODE_READY_LINE: &str = "operator API: http://127.0.0.1:8080/api/status";
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum NodeLaunch {
     Starting { error: Option<String> },
     Ready,
@@ -186,7 +186,9 @@ fn main() {
             // the update installer stops the node before it restarts.
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event
                 && *code != Some(tauri::RESTART_EXIT_CODE)
-                && (STOPPING_NODE.load(Ordering::SeqCst) || sidecar_running())
+                && (STOPPING_NODE.load(Ordering::SeqCst)
+                    || NODE_RESTARTING.load(Ordering::SeqCst)
+                    || sidecar_running())
             {
                 api.prevent_exit();
                 if !STOPPING_NODE.swap(true, Ordering::SeqCst) {
@@ -195,6 +197,11 @@ fn main() {
                     }
                     let app = app.clone();
                     std::thread::spawn(move || {
+                        // A restart in progress finishes first; it starts no node once it sees
+                        // STOPPING_NODE, and any node it did start is stopped here.
+                        while NODE_RESTARTING.load(Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
                         stop_sidecar();
                         STOPPING_NODE.store(false, Ordering::SeqCst);
                         app.exit(0);
@@ -212,7 +219,16 @@ fn main() {
         });
 }
 
+/// Starts the node on the saved network.
 fn start_node(app: &AppHandle) -> Result<(), String> {
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    start_node_on(app, saved_network(&app_data))
+}
+
+fn start_node_on(app: &AppHandle, network: &str) -> Result<(), String> {
     let operator_token = app.state::<DesktopCredentials>().operator_token.clone();
     let app_data = app
         .path()
@@ -225,15 +241,31 @@ fn start_node(app: &AppHandle) -> Result<(), String> {
         launch.1 = NodeLaunch::Starting { error: None };
         launch.0
     };
-    let (mut events, child) = app
+    let spawned = app
         .shell()
         .sidecar("iuna-sidecar")
-        .map_err(|error| error.to_string())?
-        .current_dir(&app_data)
-        .env("IUNA_OPERATOR_TOKEN", operator_token)
-        .args(node_args(saved_network(&app_data), KNOWN_NODES))
-        .spawn()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+        .and_then(|command| {
+            command
+                .current_dir(&app_data)
+                .env("IUNA_OPERATOR_TOKEN", operator_token)
+                .args(node_args(network, KNOWN_NODES))
+                .spawn()
+                .map_err(|error| error.to_string())
+        });
+    let (mut events, child) = match spawned {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            // The launcher may already be waiting for this launch; without this it would wait
+            // forever for a node that never started.
+            let launch = app.state::<NodeLaunchState>();
+            let mut launch = launch.0.lock().expect("node launch mutex poisoned");
+            if launch.0 == generation {
+                launch.1 = NodeLaunch::Failed(error.clone());
+            }
+            return Err(error);
+        }
+    };
 
     keep_system_awake_while_node_runs();
 
@@ -254,7 +286,8 @@ fn start_node(app: &AppHandle) -> Result<(), String> {
 }
 
 /// Restarts the node on another network. The window first returns to the launcher page, so the
-/// management screen reopens only once the new node owns the port, exactly as at app start.
+/// management screen reopens only once the new node owns the port, exactly as at app start. The
+/// choice is saved only once the new node runs, so a failed switch never changes the next launch.
 #[tauri::command]
 async fn switch_desktop_network(app: AppHandle, network: String) -> Result<(), String> {
     let network = NETWORKS
@@ -265,25 +298,61 @@ async fn switch_desktop_network(app: AppHandle, network: String) -> Result<(), S
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    fs::write(app_data.join(NETWORK_FILE), network).map_err(|error| error.to_string())?;
-    // A new generation before the old node stops, so the launcher reads "starting" instead of the
-    // old node's exit while it waits.
-    {
+    let _restart = NodeRestart::begin()?;
+    // A new generation before the window leaves, so the launcher reads "starting" instead of the
+    // old node's readiness or its exit while it waits.
+    let previous = {
         let launch = app.state::<NodeLaunchState>();
         let mut launch = launch.0.lock().expect("node launch mutex poisoned");
+        let previous = launch.clone();
         launch.0 += 1;
         launch.1 = NodeLaunch::Starting { error: None };
-    }
-    if let Some(window) = app.get_webview_window("main") {
-        window
-            .navigate(launcher_url())
-            .map_err(|error| error.to_string())?;
+        previous
+    };
+    if let Some(window) = app.get_webview_window("main")
+        && let Err(error) = window.navigate(launcher_url())
+    {
+        // Nothing has stopped yet: the old node and its screen carry on as they were.
+        *app.state::<NodeLaunchState>()
+            .0
+            .lock()
+            .expect("node launch mutex poisoned") = previous;
+        return Err(error.to_string());
     }
     // Off the async runtime's workers: the node may take seconds to stop.
     tauri::async_runtime::spawn_blocking(stop_sidecar)
         .await
         .map_err(|error| error.to_string())?;
-    start_node(&app)
+    // A quit that arrived meanwhile waits for this switch; it should not get a new node to stop.
+    if STOPPING_NODE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    start_node_on(&app, network)?;
+    if let Err(error) = fs::write(app_data.join(NETWORK_FILE), network) {
+        eprintln!("iuna desktop could not save its network choice: {error}");
+    }
+    Ok(())
+}
+
+/// Set while the node is stopped to be started again, by a network switch or an update. Only one
+/// restart runs at a time, and a quit waits for it, so no restart leaves a second node behind.
+static NODE_RESTARTING: AtomicBool = AtomicBool::new(false);
+
+struct NodeRestart;
+
+impl NodeRestart {
+    fn begin() -> Result<Self, String> {
+        NODE_RESTARTING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self)
+            .map_err(|_| "the node is already restarting".to_owned())
+    }
+}
+
+impl Drop for NodeRestart {
+    fn drop(&mut self) {
+        NODE_RESTARTING.store(false, Ordering::SeqCst);
+    }
 }
 
 /// The bundled launcher page, `desktop/index.html`, at the origin Tauri serves app pages from.
@@ -367,6 +436,7 @@ async fn install_desktop_update(
         .await
         .map_err(|error| error.to_string())?;
 
+    let restart = NodeRestart::begin()?;
     // Off the async runtime's workers: the node may take seconds to stop.
     tauri::async_runtime::spawn_blocking(stop_sidecar)
         .await
@@ -377,6 +447,7 @@ async fn install_desktop_update(
         start_node(&app)?;
         return Err(error.to_string());
     }
+    drop(restart);
 
     #[cfg(not(target_os = "windows"))]
     app.restart();
@@ -800,6 +871,16 @@ mod tests {
         );
         assert_eq!(node_args("testnet", KNOWN_NODES), ["--network", "testnet"]);
         assert_eq!(launcher_url().path(), "/index.html");
+    }
+
+    #[test]
+    fn only_one_node_restart_runs_at_a_time() {
+        let restart = NodeRestart::begin().unwrap();
+        assert!(NODE_RESTARTING.load(Ordering::SeqCst));
+        assert!(NodeRestart::begin().is_err());
+        drop(restart);
+        assert!(!NODE_RESTARTING.load(Ordering::SeqCst));
+        drop(NodeRestart::begin().unwrap());
     }
 
     #[test]
