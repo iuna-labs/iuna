@@ -970,9 +970,6 @@ mod tests {
         assert_eq!(mainnet.network, Network::Mainnet);
         assert_eq!(testnet.network, Network::Testnet);
         assert_eq!(testnet.data_dir, mainnet.data_dir.join("testnet"));
-        // The listener's default port, through P2pPreference::default.
-        assert_eq!(Network::Mainnet.params().p2p_port, 9444);
-        assert_eq!(Network::Testnet.params().p2p_port, 19444);
         assert_eq!(
             testnet.bootstrap_peers,
             known_nodes(KNOWN_TESTNET_NODES).unwrap()

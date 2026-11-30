@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::consensus::{Sidecar, TicketTransaction, Transaction, chain_params};
+use crate::consensus::{ChainParams, Sidecar, TicketTransaction, Transaction, chain_params};
 
 /// A mempool snapshot is rebuilt from at most this many bytes; anything larger is ignored.
 const MAX_MEMPOOL_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -52,9 +52,16 @@ pub struct P2pPreference {
 
 impl Default for P2pPreference {
     fn default() -> Self {
+        Self::for_network(chain_params())
+    }
+}
+
+impl P2pPreference {
+    /// A private listener on the network's own port.
+    pub fn for_network(params: &ChainParams) -> Self {
         Self {
             public_enabled: false,
-            bind_port: chain_params().p2p_port,
+            bind_port: params.p2p_port,
             public_address: None,
         }
     }
@@ -135,13 +142,19 @@ pub fn save_mining_from(path: &Path, preference: impl FnOnce() -> MiningPreferen
 /// Loads the current P2P preference. On the first 0.5+ run, recover the values that 0.5 archived
 /// in `config.json.backup` instead of making an existing public-node operator type them again.
 pub fn load_p2p(data_dir: &Path) -> Result<P2pPreference> {
+    load_p2p_for(data_dir, chain_params())
+}
+
+/// [`load_p2p`] for the given network; the node binds the port this returns unless `--p2p` says
+/// otherwise.
+pub fn load_p2p_for(data_dir: &Path, params: &ChainParams) -> Result<P2pPreference> {
     let path = p2p_path(data_dir);
     if let Some(preference) = read_json(&path, MAX_PREFERENCE_FILE_BYTES)? {
         return validate_p2p(preference);
     }
     let legacy = data_dir.join("config.json.backup");
     let Some(value) = read_json::<serde_json::Value>(&legacy, MAX_LEGACY_CONFIG_FILE_BYTES)? else {
-        return Ok(P2pPreference::default());
+        return Ok(P2pPreference::for_network(params));
     };
     let public_address = value
         .get("p2p_announce_addr")
@@ -157,7 +170,7 @@ pub fn load_p2p(data_dir: &Path) -> Result<P2pPreference> {
             .and_then(serde_json::Value::as_u64)
             .and_then(|port| u16::try_from(port).ok())
             .filter(|port| *port > 0)
-            .unwrap_or(chain_params().p2p_port),
+            .unwrap_or(params.p2p_port),
         public_address,
     })
 }
@@ -262,8 +275,23 @@ mod tests {
             load_p2p(directory.path()).unwrap(),
             P2pPreference::default()
         );
-        // The listener binds this port unless --p2p or saved settings say otherwise.
-        assert_eq!(P2pPreference::default().bind_port, chain_params().p2p_port);
+        // Without --p2p or saved settings, each network listens on its own port, also when only
+        // an archived 0.5 configuration exists.
+        let fresh = tempfile::tempdir().unwrap();
+        for (params, port) in [
+            (&crate::consensus::MAINNET, 9444),
+            (&crate::consensus::TESTNET, 19444),
+        ] {
+            assert_eq!(load_p2p_for(fresh.path(), params).unwrap().bind_port, port);
+        }
+        std::fs::write(
+            fresh.path().join("config.json.backup"),
+            r#"{"p2p_accept_inbound":true}"#,
+        )
+        .unwrap();
+        let archived = load_p2p_for(fresh.path(), &crate::consensus::TESTNET).unwrap();
+        assert!(archived.public_enabled);
+        assert_eq!(archived.bind_port, 19444);
         let public = P2pPreference {
             public_enabled: true,
             bind_port: 9555,

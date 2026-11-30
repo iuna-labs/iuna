@@ -225,10 +225,12 @@ fn start_node(app: &AppHandle) -> Result<(), String> {
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    start_node_on(app, saved_network(&app_data))
+    start_node_on(app, saved_network(&app_data), false)
 }
 
-fn start_node_on(app: &AppHandle, network: &str) -> Result<(), String> {
+/// Starts the node on `network`. With `save`, that network becomes the saved choice once the node
+/// reports that it owns the port, so a node that never gets there leaves the choice unchanged.
+fn start_node_on(app: &AppHandle, network: &'static str, save: bool) -> Result<(), String> {
     let operator_token = app.state::<DesktopCredentials>().operator_token.clone();
     let app_data = app
         .path()
@@ -258,11 +260,7 @@ fn start_node_on(app: &AppHandle, network: &str) -> Result<(), String> {
         Err(error) => {
             // The launcher may already be waiting for this launch; without this it would wait
             // forever for a node that never started.
-            let launch = app.state::<NodeLaunchState>();
-            let mut launch = launch.0.lock().expect("node launch mutex poisoned");
-            if launch.0 == generation {
-                launch.1 = NodeLaunch::Failed(error.clone());
-            }
+            fail_launch(app, generation, &error);
             return Err(error);
         }
     };
@@ -270,12 +268,19 @@ fn start_node_on(app: &AppHandle, network: &str) -> Result<(), String> {
     keep_system_awake_while_node_runs();
 
     let handle = app.clone();
+    let mut save = save.then(|| app_data.join(NETWORK_FILE));
     tauri::async_runtime::spawn(async move {
         while let Some(event) = events.recv().await {
             let launch = handle.state::<NodeLaunchState>();
             let mut launch = launch.0.lock().expect("node launch mutex poisoned");
             if launch.0 == generation {
                 launch.1.observe(&event);
+                if launch.1 == NodeLaunch::Ready
+                    && let Some(path) = save.take()
+                    && let Err(error) = fs::write(path, network)
+                {
+                    eprintln!("iuna desktop could not save its network choice: {error}");
+                }
             }
         }
     });
@@ -285,9 +290,19 @@ fn start_node_on(app: &AppHandle, network: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Marks `generation` as failed, so a launcher waiting for it shows the error instead of waiting.
+fn fail_launch(app: &AppHandle, generation: u64, error: &str) {
+    let launch = app.state::<NodeLaunchState>();
+    let mut launch = launch.0.lock().expect("node launch mutex poisoned");
+    if launch.0 == generation {
+        launch.1 = NodeLaunch::Failed(error.to_owned());
+    }
+}
+
 /// Restarts the node on another network. The window first returns to the launcher page, so the
 /// management screen reopens only once the new node owns the port, exactly as at app start. The
-/// choice is saved only once the new node runs, so a failed switch never changes the next launch.
+/// choice is saved only once the new node owns the port, so a failed switch never changes the
+/// next launch, and a node that cannot even be spawned gives way to the previous network's node.
 #[tauri::command]
 async fn switch_desktop_network(app: AppHandle, network: String) -> Result<(), String> {
     let network = NETWORKS
@@ -298,16 +313,17 @@ async fn switch_desktop_network(app: AppHandle, network: String) -> Result<(), S
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
+    let previous_network = saved_network(&app_data);
     let _restart = NodeRestart::begin()?;
     // A new generation before the window leaves, so the launcher reads "starting" instead of the
     // old node's readiness or its exit while it waits.
-    let previous = {
+    let (previous, generation) = {
         let launch = app.state::<NodeLaunchState>();
         let mut launch = launch.0.lock().expect("node launch mutex poisoned");
         let previous = launch.clone();
         launch.0 += 1;
         launch.1 = NodeLaunch::Starting { error: None };
-        previous
+        (previous, launch.0)
     };
     if let Some(window) = app.get_webview_window("main")
         && let Err(error) = window.navigate(launcher_url())
@@ -320,16 +336,18 @@ async fn switch_desktop_network(app: AppHandle, network: String) -> Result<(), S
         return Err(error.to_string());
     }
     // Off the async runtime's workers: the node may take seconds to stop.
-    tauri::async_runtime::spawn_blocking(stop_sidecar)
-        .await
-        .map_err(|error| error.to_string())?;
+    if let Err(error) = tauri::async_runtime::spawn_blocking(stop_sidecar).await {
+        let error = error.to_string();
+        fail_launch(&app, generation, &error);
+        return Err(error);
+    }
     // A quit that arrived meanwhile waits for this switch; it should not get a new node to stop.
     if STOPPING_NODE.load(Ordering::SeqCst) {
         return Ok(());
     }
-    start_node_on(&app, network)?;
-    if let Err(error) = fs::write(app_data.join(NETWORK_FILE), network) {
-        eprintln!("iuna desktop could not save its network choice: {error}");
+    if let Err(error) = start_node_on(&app, network, true) {
+        eprintln!("iuna desktop could not start its node on {network}: {error}");
+        start_node_on(&app, previous_network, false)?;
     }
     Ok(())
 }
@@ -425,6 +443,8 @@ async fn install_desktop_update(
     app: AppHandle,
     pending: State<'_, PendingDesktopUpdate>,
 ) -> Result<(), String> {
+    // Before the update is taken, so a restart already in progress leaves it ready to install.
+    let restart = NodeRestart::begin()?;
     let update = pending
         .0
         .lock()
@@ -436,7 +456,6 @@ async fn install_desktop_update(
         .await
         .map_err(|error| error.to_string())?;
 
-    let restart = NodeRestart::begin()?;
     // Off the async runtime's workers: the node may take seconds to stop.
     tauri::async_runtime::spawn_blocking(stop_sidecar)
         .await
@@ -444,7 +463,10 @@ async fn install_desktop_update(
     if let Err(error) = update.install(bytes) {
         // The app keeps running on the old version, so it needs its node back.
         *pending.0.lock().map_err(|_| "updater mutex poisoned")? = Some(update);
-        start_node(&app)?;
+        // A quit that arrived meanwhile has nothing to stop and should not get a new node.
+        if !STOPPING_NODE.load(Ordering::SeqCst) {
+            start_node(&app)?;
+        }
         return Err(error.to_string());
     }
     drop(restart);
