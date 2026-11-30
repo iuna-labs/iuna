@@ -5,6 +5,27 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.33] - 2026-11-30
+
+### Added
+
+- present the candidate chain as iuna mainnet
+- choose the network at startup and add a testnet
+- switch between mainnet and testnet from the network menu
+
+### Fixed
+
+- keep a network switch from hanging or leaving a node behind
+- test the P2P port and site copy that actually ship
+- recover from a network switch that cannot start its node
+
+### Build
+
+- run a testnet seed node next to the mainnet node
+- accept RUSTSEC-2026-0620 while iuna builds on stable
+- move to ed25519-dalek 3.0 and curve25519-dalek 5.1
+- drop the one-off Ed25519 compatibility crate
+
 ## [0.6.32] - 2026-11-27
 
 ### Added
