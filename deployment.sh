@@ -233,6 +233,7 @@ run_release_tests() {
   cargo test --locked --all-targets --all-features
   cargo clippy --locked --all-targets --all-features -- -D warnings
   cargo test --locked --manifest-path src-tauri/Cargo.toml
+  cargo test --locked --manifest-path compat/ed25519/Cargo.toml
   cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
   node --test tests/*.test.cjs
 

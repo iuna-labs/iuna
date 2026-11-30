@@ -1,0 +1,17 @@
+[package]
+name = "iuna-ed25519-compat"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Checks that the Ed25519 library the node pins accepts and rejects exactly what the library of
+# earlier releases did. The old library stays here, out of the node's dependency graph and
+# lockfile. Keep `current` at the node's pinned version; tests/compatibility.rs checks that.
+[dev-dependencies]
+current = { package = "ed25519-dalek", version = "=3.0.0" }
+previous = { package = "ed25519-dalek", version = "=2.2.0" }
+proptest = "1.6.0"
+
+# Keeps this crate out of the node's dependency graph and lockfile.
+[workspace]

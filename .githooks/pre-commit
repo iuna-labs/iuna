@@ -9,4 +9,5 @@ cargo test --all-targets --all-features
 # developer machine can bind them, and they catch P2P regressions no unit test sees.
 cargo test --all-targets --all-features -- --ignored
 cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path compat/ed25519/Cargo.toml
 node --test tests/*.test.cjs
