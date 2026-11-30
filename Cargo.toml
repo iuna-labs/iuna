@@ -10,8 +10,9 @@ anyhow = "1.0.98"
 axum = "0.8.4"
 bip39 = "2.2.0"
 chacha20poly1305 = "0.10.1"
-# Pinned exactly: signature validity is consensus, so a new version first has to pass
-# compat/ed25519 against the one it replaces.
+# Pinned exactly: signature validity is consensus. Before a new version, check that it accepts and
+# rejects exactly what this one does (the test from the 2.2 -> 3.0 move: git show 95f782b --
+# compat/) and that a node built with it replays mainnet to the same tip.
 ed25519-dalek = "=3.0.0"
 getrandom = "0.2.17"
 num-bigint = { version = "=0.4.6", features = ["serde"] }
