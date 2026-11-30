@@ -8,3 +8,5 @@
 #
 # Use the P2P listener port here, not the management UI port. Testnet nodes
 # listen on 19444 by default.
+
+iuna-test.jhx.app:19444

@@ -282,3 +282,129 @@ spec:
     - name: p2p
       port: 9444
       targetPort: 9444
+---
+# The testnet seed: a second node next to the mainnet one, with its own chain on its own volume.
+# --genesis only resets the mainnet volume, never this one.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: iuna-testnet-pvc
+  namespace: iuna
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: node-testnet
+  namespace: iuna
+spec:
+  replicas: 1
+  minReadySeconds: 3
+  strategy:
+    type: Recreate
+    rollingUpdate: null
+  selector:
+    matchLabels:
+      app: iuna-node-testnet
+  template:
+    metadata:
+      labels:
+        app: iuna-node-testnet
+    spec:
+      containers:
+        - name: iuna-node-testnet
+          image: ${IUNA_NODE_IMAGE}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --network
+            - testnet
+            - --data-dir
+            - /data
+            - --http
+            - 0.0.0.0:8080
+            # The admin ingress forwards its own host name; other names are refused.
+            - --http-host
+            - admin.iuna-test.jhx.app
+            - --p2p
+            - 0.0.0.0:19444
+            # This is the testnet bootstrap node itself.
+            - --no-bootstrap-peers
+          ports:
+            - name: management
+              containerPort: 8080
+            - name: p2p
+              containerPort: 19444
+          readinessProbe:
+            tcpSocket:
+              port: management
+            initialDelaySeconds: 1
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 30
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: iuna-testnet-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: iuna-testnet-management
+  namespace: iuna
+spec:
+  selector:
+    app: iuna-node-testnet
+  ports:
+    - name: management
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: iuna-testnet
+  namespace: iuna
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app: iuna-node-testnet
+  ports:
+    - name: p2p
+      port: 19444
+      targetPort: 19444
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: iuna-testnet-admin-tls-ingress
+  namespace: iuna
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    traefik.ingress.kubernetes.io/router.middlewares: default-redirect-https@kubernetescrd,iuna-iuna-admin-ip-allowlist@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: admin.iuna-test.jhx.app
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: iuna-testnet-management
+                port:
+                  number: 8080
+  tls:
+    - secretName: iuna-testnet-admin-tls
+      hosts:
+        - admin.iuna-test.jhx.app

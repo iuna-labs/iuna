@@ -968,9 +968,10 @@ deploy_docker_image() {
   fi
 
   kubectl --context "$kubectl_context" apply -f "${tmp_folder}/deployment.yml"
-  kubectl --context "$kubectl_context" -n iuna rollout restart deployment/www deployment/node
+  kubectl --context "$kubectl_context" -n iuna rollout restart deployment/www deployment/node deployment/node-testnet
   kubectl --context "$kubectl_context" -n iuna rollout status deployment/www
   kubectl --context "$kubectl_context" -n iuna rollout status deployment/node
+  kubectl --context "$kubectl_context" -n iuna rollout status deployment/node-testnet
 
 }
 
