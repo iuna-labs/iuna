@@ -127,6 +127,8 @@ window.iunaApp = function iunaApp() {
     releaseCheckState: "idle",
     releaseCheckError: null,
     desktopUpdateModalOpen: false,
+    /** The network name the desktop app is restarting the node on, or null. */
+    networkSwitching: null,
     desktopUpdateBusy: false,
     transfer: { recipient: "", amount: "", fee: "0.00001", busy: false },
     pendingTransfer: null,
@@ -649,6 +651,34 @@ window.iunaApp = function iunaApp() {
         }
       } catch {}
       window.open(url, "_blank", "noopener,noreferrer");
+    },
+
+    networkName() {
+      return this.status.network_name || this.status.network || "";
+    },
+
+    /**
+     * A node runs on one network for its lifetime. The desktop app restarts its own node on the
+     * other one and reopens this screen once it is ready; any other node is started with a flag.
+     */
+    async switchNetwork(select) {
+      const current = this.networkName();
+      const target = select.value;
+      if (target === current || this.networkSwitching) return;
+      const invoke = window.__TAURI__?.core?.invoke;
+      if (typeof invoke !== "function") {
+        select.value = current;
+        this.notify(`This node runs on ${current}. Start it with --network ${target.replace(/^iuna-/, "")} to use ${target}.`, "error");
+        return;
+      }
+      this.networkSwitching = target;
+      try {
+        await invoke("switch_desktop_network", { network: target.replace(/^iuna-/, "") });
+      } catch (error) {
+        this.networkSwitching = null;
+        select.value = current;
+        this.notify(error?.message || String(error) || "Switching network failed", "error");
+      }
     },
 
     closeDesktopUpdateModal() {

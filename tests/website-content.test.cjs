@@ -2146,3 +2146,37 @@ test('a refresh asked for mid-flight runs once afterwards instead of alongside',
   assert.equal(overlapped, false);
   assert.equal(statusCalls, 2);
 });
+
+test('the network menu restarts the desktop node and explains the flag elsewhere', async () => {
+  const html = content('www/node.html');
+  const topbar = html.slice(html.indexOf('<header class="topbar">'), html.indexOf('</header>'));
+  assert.match(topbar, /<select [^>]*@change="switchNetwork\(\$event\.target\)"/);
+  assert.match(topbar, /<option value="iuna-mainnet">iuna-mainnet<\/option>\s*<option value="iuna-testnet">iuna-testnet<\/option>/);
+  assert.match(topbar, /:class="\{testnet: networkName\(\) === 'iuna-testnet'\}"/);
+
+  const browser = nodeApp();
+  browser.app.status = { network: 'iuna-mainnet-candidate', network_name: 'iuna-mainnet' };
+  const select = { value: 'iuna-testnet' };
+  await browser.app.switchNetwork(select);
+  assert.equal(select.value, 'iuna-mainnet', 'a node without the desktop app keeps its network');
+  assert.match(browser.messages.at(-1).message, /Start it with --network testnet to use iuna-testnet/);
+  assert.equal(browser.app.networkSwitching, null);
+
+  const calls = [];
+  const window = {
+    location: { hash: '', pathname: '/', search: '' },
+    __TAURI__: { core: { invoke: async (command, args) => { calls.push([command, args]); } } },
+  };
+  vm.runInNewContext(content('www/assets/iuna-ui.js'), { window, clearTimeout: () => {}, setTimeout: () => 1 });
+  const desktop = window.iunaApp();
+  desktop.status = { network: 'iuna-mainnet-candidate', network_name: 'iuna-mainnet' };
+  await desktop.switchNetwork({ value: 'iuna-mainnet' });
+  assert.deepEqual(calls, [], 'choosing the current network does nothing');
+  await desktop.switchNetwork({ value: 'iuna-testnet' });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['switch_desktop_network', { network: 'testnet' }]]);
+  assert.equal(desktop.networkSwitching, 'iuna-testnet');
+
+  const shared = JSON.parse(content('src-tauri/capabilities/default.json'));
+  assert.ok(shared.permissions.includes('allow-switch-desktop-network'));
+  assert.match(content('src-tauri/build.rs'), /"switch_desktop_network"/);
+});

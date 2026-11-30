@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Allow the main window and local management UI to use the desktop updater and open external links.",
+  "description": "Allow the main window and local management UI to use the desktop updater, switch the node's network and open external links.",
   "windows": [
     "main"
   ],
@@ -14,6 +14,7 @@
     "core:default",
     "allow-check-desktop-update",
     "allow-install-desktop-update",
+    "allow-switch-desktop-network",
     "shell:allow-open"
   ]
 }

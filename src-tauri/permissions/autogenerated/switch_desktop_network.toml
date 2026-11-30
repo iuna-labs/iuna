@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-switch-desktop-network"
+description = "Enables the switch_desktop_network command without any pre-configured scope."
+commands.allow = ["switch_desktop_network"]
+
+[[permission]]
+identifier = "deny-switch-desktop-network"
+description = "Denies the switch_desktop_network command without any pre-configured scope."
+commands.deny = ["switch_desktop_network"]

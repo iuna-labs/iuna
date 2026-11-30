@@ -3,6 +3,7 @@ fn main() {
         "check_desktop_update",
         "install_desktop_update",
         "desktop_operator_token",
+        "switch_desktop_network",
     ];
 
     let attributes = tauri_build::Attributes::new()

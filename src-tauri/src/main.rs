@@ -44,6 +44,32 @@ fn bootstrap_peer_args(known_nodes: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The networks the node can run on, as its `--network` flag names them.
+const NETWORKS: [&str; 2] = ["mainnet", "testnet"];
+
+/// Where the desktop app remembers the network its node runs on, in the app data directory.
+const NETWORK_FILE: &str = "network";
+
+/// The saved network, or mainnet when nothing valid is saved.
+fn saved_network(app_data: &Path) -> &'static str {
+    let saved = fs::read_to_string(app_data.join(NETWORK_FILE)).unwrap_or_default();
+    NETWORKS
+        .into_iter()
+        .find(|network| *network == saved.trim())
+        .unwrap_or("mainnet")
+}
+
+/// Mainnet starts from the published bootstrap nodes. Testnet keeps its own chain and settings
+/// below the default data directory and finds its own bootstrap nodes, and the management port
+/// stays the one this app opens.
+fn node_args<'a>(network: &'a str, known_nodes: &'a str) -> Vec<&'a str> {
+    if network == "mainnet" {
+        bootstrap_peer_args(known_nodes)
+    } else {
+        vec!["--network", network]
+    }
+}
+
 /// The node prints this on stdout only after binding the management port. Seeing it from our own
 /// child proves that child owns the port, so the launcher never trusts whatever else listens there.
 const NODE_READY_LINE: &str = "operator API: http://127.0.0.1:8080/api/status";
@@ -103,7 +129,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             check_desktop_update,
             install_desktop_update,
-            desktop_operator_token
+            desktop_operator_token,
+            switch_desktop_network
         ])
         .setup(|app| {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -204,7 +231,7 @@ fn start_node(app: &AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())?
         .current_dir(&app_data)
         .env("IUNA_OPERATOR_TOKEN", operator_token)
-        .args(bootstrap_peer_args(KNOWN_NODES))
+        .args(node_args(saved_network(&app_data), KNOWN_NODES))
         .spawn()
         .map_err(|error| error.to_string())?;
 
@@ -224,6 +251,51 @@ fn start_node(app: &AppHandle) -> Result<(), String> {
     let sidecar = SIDECAR.get_or_init(|| IunaSidecar(Mutex::new(None)));
     *sidecar.0.lock().expect("sidecar mutex poisoned") = Some(child);
     Ok(())
+}
+
+/// Restarts the node on another network. The window first returns to the launcher page, so the
+/// management screen reopens only once the new node owns the port, exactly as at app start.
+#[tauri::command]
+async fn switch_desktop_network(app: AppHandle, network: String) -> Result<(), String> {
+    let network = NETWORKS
+        .into_iter()
+        .find(|known| *known == network)
+        .ok_or_else(|| format!("unknown network {network}"))?;
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    fs::write(app_data.join(NETWORK_FILE), network).map_err(|error| error.to_string())?;
+    // A new generation before the old node stops, so the launcher reads "starting" instead of the
+    // old node's exit while it waits.
+    {
+        let launch = app.state::<NodeLaunchState>();
+        let mut launch = launch.0.lock().expect("node launch mutex poisoned");
+        launch.0 += 1;
+        launch.1 = NodeLaunch::Starting { error: None };
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .navigate(launcher_url())
+            .map_err(|error| error.to_string())?;
+    }
+    // Off the async runtime's workers: the node may take seconds to stop.
+    tauri::async_runtime::spawn_blocking(stop_sidecar)
+        .await
+        .map_err(|error| error.to_string())?;
+    start_node(&app)
+}
+
+/// The bundled launcher page, `desktop/index.html`, at the origin Tauri serves app pages from.
+fn launcher_url() -> tauri::Url {
+    let origin = if cfg!(target_os = "windows") {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+    format!("{origin}/index.html")
+        .parse()
+        .expect("valid launcher URL")
 }
 
 /// `None` while the node starts. The token is released only once our own child owns the port.
@@ -702,6 +774,32 @@ mod tests {
             ]
         );
         assert!(bootstrap_peer_args(KNOWN_NODES).contains(&"iuna.jhx.app:9444"));
+    }
+
+    #[test]
+    fn the_saved_network_picks_the_node_arguments() {
+        let directory = std::env::temp_dir().join(format!(
+            "iuna-network-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        assert_eq!(saved_network(&directory), "mainnet");
+        fs::write(directory.join(NETWORK_FILE), "testnet\n").unwrap();
+        assert_eq!(saved_network(&directory), "testnet");
+        fs::write(directory.join(NETWORK_FILE), "--data-dir /tmp").unwrap();
+        assert_eq!(saved_network(&directory), "mainnet");
+        fs::remove_dir_all(&directory).unwrap();
+
+        assert_eq!(
+            node_args("mainnet", KNOWN_NODES),
+            bootstrap_peer_args(KNOWN_NODES)
+        );
+        assert_eq!(node_args("testnet", KNOWN_NODES), ["--network", "testnet"]);
+        assert_eq!(launcher_url().path(), "/index.html");
     }
 
     #[test]

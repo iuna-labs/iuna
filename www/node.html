@@ -91,6 +91,10 @@
     .topbar { position: sticky; z-index: 9; top: var(--navbar); height: var(--topbar); display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 max(24px, calc((100% - 1440px) / 2 + 24px)); border-bottom: 1px solid var(--line); background: var(--bg); }
     .topbar h1 { font-size: 13px; letter-spacing: .1em; text-transform: uppercase; }
     .topbar-meta { overflow: hidden; color: var(--muted-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+    .network-select select { width: auto; margin: 0; padding: 2px 8px; background: var(--bg); color: var(--muted); font-size: 12px; cursor: pointer; }
+    .network-select select:disabled { cursor: default; opacity: .6; }
+    /* Testnet coins have no value; an orange menu keeps that in view on every screen. */
+    .network-select.testnet select { border-color: #7a3a14; color: #ff8540; }
     /* Screens are centered in a 1440px column on wide windows; the title bar lines up with that column. */
     .content > section { max-width: 1440px; margin: 0 auto; padding: 20px 24px 0; }
 
@@ -615,7 +619,13 @@
     <main class="content">
       <header class="topbar">
         <h1 x-text="pageTitle()">iuna</h1>
-        <div class="topbar-meta" x-text="status.network_name || status.network || 'Connecting…'"></div>
+        <div class="topbar-meta" x-show="!status.network" x-text="'Connecting…'"></div>
+        <label class="network-select" x-show="status.network" :class="{testnet: networkName() === 'iuna-testnet'}">
+          <select aria-label="Network" :value="networkSwitching || networkName()" @change="switchNetwork($event.target)" :disabled="!!networkSwitching" :title="networkSwitching ? `Switching to ${networkSwitching}…` : 'Network this node runs on'">
+            <option value="iuna-mainnet">iuna-mainnet</option>
+            <option value="iuna-testnet">iuna-testnet</option>
+          </select>
+        </label>
       </header>
       <div class="flash" :class="flash?.kind" x-show="flash" x-transition x-text="flash?.message" :role="flash?.kind === 'error' ? 'alert' : 'status'" aria-live="polite"></div>
 
