@@ -11,9 +11,9 @@ weight and is streamed to Heartbeat miners; it is not burned and it is not
 returned to the ticket owner. Equal expenditure buys equal temporary weight,
 regardless of an owner's existing balance.
 
-iuna currently runs as a **candidate mainnet**. It is not mainnet yet, and the
-protocol remains experimental. The chain is intended to carry forward if the
-candidate is promoted, but that is not guaranteed.
+iuna runs as **mainnet** (`iuna-mainnet`). Mainnet is the former candidate
+chain, carried forward unchanged, so its wire identifier is still
+`iuna-mainnet-candidate`. The protocol is young and remains experimental.
 
 ## Protocol at a glance
 

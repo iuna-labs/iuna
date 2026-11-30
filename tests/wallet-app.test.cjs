@@ -529,3 +529,29 @@ test('signing refuses a fee the node would not relay', async () => {
   assert.equal(transaction.inputs.length, 16);
   assert.equal(core.canonicalTransaction(transaction).length, core.transactionSize(16, 2));
 });
+
+test('browser wallet refuses a node of another network before showing its balances', async () => {
+  const wallet = await core.walletFromEntropy(new Uint8Array(32));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    const { addresses } = JSON.parse(options.body);
+    return new Response(JSON.stringify({
+      network: 'iuna-testnet',
+      network_name: 'iuna-testnet',
+      heartbeat_height: 7,
+      tip_timestamp: 123,
+      tip_hash: 'ff'.repeat(32),
+      ledger_blocks: 1,
+      addresses: addresses.map((address) => ({ address, used: false, balance: 0, spendable_balance: 0, utxo_count: 0 })),
+      pending_transaction_ids: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    await assert.rejects(
+      core.fetchWalletView('https://wallet.getiuna.org', wallet),
+      /works with iuna-mainnet; the node at https:\/\/wallet\.getiuna\.org runs iuna-testnet/,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -26,7 +26,11 @@ pub type PublicKey = [u8; 32];
 /// The key itself is revealed only by the spending input.
 pub type Address = [u8; 32];
 
+/// The wire identifier of iuna mainnet. Every header and signature commits to it, so it is frozen:
+/// mainnet started as the candidate network and kept its chain, and with it this identifier.
 pub const NETWORK_ID: &str = "iuna-mainnet-candidate";
+/// The name people see for [`NETWORK_ID`].
+pub const NETWORK_NAME: &str = "iuna-mainnet";
 pub const PROTOCOL_VERSION: u16 = 3;
 pub const UNITS_PER_IUNA: Amount = 100_000_000;
 pub const MAX_MONEY: Amount = 4_207_680_100_000_000;

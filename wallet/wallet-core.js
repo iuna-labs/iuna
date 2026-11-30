@@ -210,6 +210,11 @@ async function discoverWalletView(endpoint, wallet) {
     }
     if (!request.length) break;
     const batch = await fetchAddressSummaries(endpoint, request);
+    // This wallet only signs for NETWORK_ID. A node of another network would reject every
+    // signature, so say so before showing its balances.
+    if (batch.network !== NETWORK_ID) {
+      throw new Error(`This wallet works with iuna-mainnet; the node at ${endpoint} runs ${batch.network_name || batch.network}`);
+    }
     if (first && batch.tip_hash !== first.tip_hash) return null;
     first ||= batch;
     for (const id of batch.pending_transaction_ids || []) pending.add(id);
@@ -235,6 +240,7 @@ async function discoverWalletView(endpoint, wallet) {
   if (activity.tip_hash !== first.tip_hash) return null;
   return {
     network: first.network,
+    network_name: first.network_name || first.network,
     heartbeat_height: first.heartbeat_height,
     tip_timestamp: first.tip_timestamp,
     tip_hash: first.tip_hash,

@@ -668,7 +668,7 @@ mod tests {
     #[test]
     fn node_is_ready_only_after_our_child_reports_the_bound_port() {
         let mut launch = NodeLaunch::Starting { error: None };
-        launch.observe(&stdout("IUNA mainnet-candidate node"));
+        launch.observe(&stdout("IUNA node · iuna-mainnet"));
         assert_eq!(launch, NodeLaunch::Starting { error: None });
         launch.observe(&stdout(&format!("{NODE_READY_LINE}\n")));
         assert_eq!(launch, NodeLaunch::Ready);

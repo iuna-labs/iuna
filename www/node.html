@@ -615,7 +615,7 @@
     <main class="content">
       <header class="topbar">
         <h1 x-text="pageTitle()">iuna</h1>
-        <div class="topbar-meta" x-text="status.network || 'Connecting…'"></div>
+        <div class="topbar-meta" x-text="status.network_name || status.network || 'Connecting…'"></div>
       </header>
       <div class="flash" :class="flash?.kind" x-show="flash" x-transition x-text="flash?.message" :role="flash?.kind === 'error' ? 'alert' : 'status'" aria-live="polite"></div>
 

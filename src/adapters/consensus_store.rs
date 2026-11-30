@@ -1,4 +1,4 @@
-//! Durable canonical-chain storage for `iuna-mainnet-candidate`.
+//! Durable canonical-chain storage for one iuna network.
 //!
 //! This adapter stores consensus input (canonical blocks and identity metadata). Derived UI rows
 //! deliberately belong in `ui_data_store`, and recent fork states remain owned by the consensus

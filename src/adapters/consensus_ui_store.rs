@@ -1,4 +1,4 @@
-//! Rebuildable screen-data projection for `iuna-mainnet-candidate`.
+//! Rebuildable screen-data projection for one iuna network.
 //!
 //! Consensus blocks remain in the chain database. This adapter writes only derived rows to the
 //! separately configured UI database and can replace an abandoned suffix without touching other

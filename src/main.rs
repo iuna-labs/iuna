@@ -35,7 +35,7 @@ use iuna::{
         mining_policy::{automatic_ticket_budget, recommended_ticket_budget},
         wallet_commands::TicketParameters,
     },
-    consensus::LEDGER_TARGET_INTERVAL_HEARTBEATS,
+    consensus::{LEDGER_TARGET_INTERVAL_HEARTBEATS, NETWORK_NAME},
 };
 use tokio::{
     net::TcpListener,
@@ -224,7 +224,7 @@ async fn main() -> Result<()> {
         ),
         None => None,
     };
-    println!("IUNA mainnet-candidate node");
+    println!("IUNA node · {NETWORK_NAME}");
     println!("operator API: http://{http_addr}/api/status");
     if operator_token_hash.is_some() {
         println!("management UI: http://{http_addr}/ (operator token)");
@@ -869,7 +869,7 @@ fn default_data_dir() -> PathBuf {
 
 fn print_help() {
     println!(
-        "IUNA mainnet-candidate node\n\n\
+        "IUNA node · {NETWORK_NAME}\n\n\
          Usage: iuna [options]\n\n\
          --data-dir PATH   Chain and screen-data directory (default ~/.iuna)\n\
          --http ADDRESS    Operator HTTP address (default 127.0.0.1:8080)\n\

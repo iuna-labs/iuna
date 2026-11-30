@@ -10,11 +10,12 @@ The goal is that the same expenditure always buys the same mining weight, and th
 
 Spending more IUNA deliberately gives more relative influence over the Ledger lottery. The difference from stake is that ticket weight is paid for again and again: the budget is locked when the ticket is included, is never refunded, and the ticket disappears after at most about a day. The same is true of the old burn idea, but expenditure is a transfer rather than destruction. That keeps the money supply stable without a reissue pool, recovery blocks, claim accumulators, separate state rent or special recovery rewards.
 
-This is still experimental. The rules below describe candidate protocol, not a proven mainnet design. Version 3 starts from a clean genesis; earlier candidate coins do not carry over. The chain is intended to carry forward if the candidate is promoted, but that is not guaranteed.
+This is still experimental. The rules below describe the mainnet protocol, which is not yet a proven design. Version 3 started from a clean genesis; coins of earlier candidates did not carry over.
 
-## Candidate Parameters
+## Mainnet Parameters
 
-- network name: `iuna-mainnet-candidate`;
+- network name: `iuna-mainnet`;
+- network ID: `iuna-mainnet-candidate`. Mainnet is the former candidate chain, carried forward unchanged. Every block header and signature commits to this identifier, so it keeps its original name;
 - protocol version: `3`;
 - Heartbeat target block time: `60 seconds`;
 - difficulty adjustment: relative ASERT with a half-life of `60` Heartbeats (`1 hour`);
@@ -386,9 +387,9 @@ The state root commits the height, minted supply, Ledger block count, UTXOs and 
 - Fresh Heartbeat hashes are economically, not cryptographically, hard to bias. A miner can discard a found block after seeing the lottery outcome. Expenditure payouts make that more expensive but do not guarantee that publishing is rational; Ledger rewards, ticket-weight concentration, censorship value and outside bribes remain part of the PoW security model.
 - Ledger winners select and sign non-empty transaction bodies. Heartbeat miners still choose which available signed candidate to include and may censor all of them until the mandatory empty deadline fallback. The fallback guarantees progress, not transaction neutrality or throughput. While fees are near zero, including only one's own candidate costs a miner nothing and turns some Ledger blocks into empty deadline sidecars [1].
 
-## Still to Validate for a Mainnet Profile
+## Still to Validate
 
-Before a mainnet profile, at least these need to be reviewed again and frozen:
+These parts of the protocol have not yet been reviewed again and frozen. Changing any rule among them needs a coordinated upgrade of every node:
 
 - ASERT half-life, starting target, maximum target, timestamp rules and median-time window;
 - exact canonical binary encoding, endianness, domain strings, Merkle rules and synthetic output indexes;

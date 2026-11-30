@@ -39,8 +39,8 @@
       "icons/icon.ico"
     ],
     "category": "DeveloperTool",
-    "shortDescription": "Local iuna mainnet-candidate node",
-    "longDescription": "Runs a local iuna mainnet-candidate node and opens its Operator Screen.",
+    "shortDescription": "Local iuna node",
+    "longDescription": "Runs a local iuna node and opens its Operator Screen.",
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"

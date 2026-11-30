@@ -285,7 +285,7 @@ function renderDashboard(tab = dashboardTab) {
   observeActivityEnd();
 }
 
-function connectionLabel() { return `Connected to ${apiEndpoint()} · ${view.network} · ${view.ledger_blocks} Ledger blocks`; }
+function connectionLabel() { return `Connected to ${apiEndpoint()} · ${view.network_name || view.network} · ${view.ledger_blocks} Ledger blocks`; }
 
 // Polling only updates the live values, so it never clears the send form or
 // replaces another screen such as the recovery phrase.

@@ -47,8 +47,8 @@ use crate::{
     consensus::{
         Address, Chain, ConsensusError, ConsensusState, GENESIS_MINER, GENESIS_REWARD,
         HEARTBEAT_TARGET_INTERVAL_SECS, Hash, HeartbeatBlock, LEDGER_TARGET_INTERVAL_HEARTBEATS,
-        MAX_TARGET, MAX_TICKET_DURATION, NETWORK_ID, OutPoint, PayoutBreakdown, PublicKey,
-        TicketTransaction, Transaction, address_from_public_key, block_payouts,
+        MAX_TARGET, MAX_TICKET_DURATION, NETWORK_ID, NETWORK_NAME, OutPoint, PayoutBreakdown,
+        PublicKey, TicketTransaction, Transaction, address_from_public_key, block_payouts,
         heartbeat_payout_id, ledger_settlement_id, minimum_ticket_budget, sidecar_winner,
         split_transaction_fees, subsidy, tagged_hash, ticket_fee, ticket_input_state,
         ticket_lifecycle_length,
@@ -87,6 +87,8 @@ pub struct WalletState {
 pub struct OperatorStatus {
     pub app_version: &'static str,
     pub network: &'static str,
+    /// The name people see for `network`, the frozen wire identifier.
+    pub network_name: &'static str,
     pub node_instance_id: String,
     pub heartbeat_height: u64,
     pub tip_hash: String,
@@ -249,6 +251,8 @@ pub struct PublicWalletUtxo {
 #[derive(Debug, Serialize)]
 pub struct PublicWalletView {
     pub network: &'static str,
+    /// The name people see for `network`, the frozen wire identifier.
+    pub network_name: &'static str,
     pub heartbeat_height: u64,
     pub tip_timestamp: u64,
     pub tip_hash: String,
@@ -282,6 +286,8 @@ pub struct PublicWalletAddressSummary {
 #[derive(Debug, Serialize)]
 pub struct PublicWalletAddressesView {
     pub network: &'static str,
+    /// The name people see for `network`, the frozen wire identifier.
+    pub network_name: &'static str,
     pub heartbeat_height: u64,
     pub tip_timestamp: u64,
     pub tip_hash: String,
@@ -358,6 +364,8 @@ pub struct PublicStatsQuery {
 #[derive(Debug, Serialize)]
 pub struct PublicStatsView {
     pub network: &'static str,
+    /// The name people see for `network`, the frozen wire identifier.
+    pub network_name: &'static str,
     pub app_version: &'static str,
     pub heartbeat_height: u64,
     pub tip_hash: String,
@@ -953,6 +961,7 @@ async fn public_stats(
     tickets.truncate(PUBLIC_STATS_RANKING_LIMIT);
     Ok(Json(PublicStatsView {
         network: NETWORK_ID,
+        network_name: NETWORK_NAME,
         app_version: env!("CARGO_PKG_VERSION"),
         heartbeat_height: tip.height,
         tip_hash: hex(&tip.tip),
@@ -1024,6 +1033,7 @@ async fn public_wallet_view(
         .collect();
     Ok(Json(PublicWalletView {
         network: NETWORK_ID,
+        network_name: NETWORK_NAME,
         heartbeat_height: chain.height,
         tip_timestamp: chain.tip_timestamp,
         tip_hash: hex(&chain.tip),
@@ -1095,6 +1105,7 @@ async fn public_wallet_addresses(
     let chain = node.chain().tip();
     Ok(Json(PublicWalletAddressesView {
         network: NETWORK_ID,
+        network_name: NETWORK_NAME,
         heartbeat_height: chain.height,
         tip_timestamp: chain.tip_timestamp,
         tip_hash: hex(&chain.tip),
@@ -2431,6 +2442,7 @@ async fn status(State(state): State<ConsensusHttpState>) -> Json<OperatorStatus>
     Json(OperatorStatus {
         app_version: env!("CARGO_PKG_VERSION"),
         network: NETWORK_ID,
+        network_name: NETWORK_NAME,
         node_instance_id: state.node_instance_id.clone(),
         heartbeat_height: chain.height,
         tip_hash: hex(&chain.tip),
@@ -3464,6 +3476,7 @@ mod tests {
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["network"], NETWORK_ID);
+        assert_eq!(json["network_name"], NETWORK_NAME);
         assert_eq!(json["heartbeat_height"], 0);
         assert_eq!(json["ledger_blocks"], 0);
         assert_eq!(json["wallet_unlocked"], false);
@@ -3972,6 +3985,7 @@ mod tests {
             .unwrap();
         let stats: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(stats["network"], NETWORK_ID);
+        assert_eq!(stats["network_name"], NETWORK_NAME);
         assert_eq!(stats["window"], "week");
         assert_eq!(stats["holders"], 1);
         assert_eq!(

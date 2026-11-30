@@ -1,4 +1,4 @@
-//! Stateful peer-session logic for `iuna-mainnet-candidate`.
+//! Stateful peer-session logic for the iuna P2P protocol.
 //!
 //! Socket supervision only has to frame [`Envelope`] values. This adapter owns range sync,
 //! compact Ledger-block reconstruction and bounded relay state without leaking transport concerns

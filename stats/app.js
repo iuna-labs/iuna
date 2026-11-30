@@ -210,7 +210,7 @@ const field = (name) => app.querySelector(`[data-field="${name}"]`);
 function render() {
   const stats = state.stats;
   const { status, label } = statusLine();
-  field("network").textContent = stats?.network ?? "";
+  field("network").textContent = stats?.network_name ?? stats?.network ?? "";
   field("dot").className = `dot ${status}`;
   field("status").textContent = label;
   // A node that cannot be read is most likely the wrong one, so offer the field straight away.
