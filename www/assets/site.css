@@ -72,7 +72,7 @@ code { font: 15px var(--mono); background: var(--paper-2); padding: 2px 6px; bor
 .site-footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 16px; color: var(--ink-2); font-size: 16px; }
 .site-footer nav { display: flex; flex-wrap: wrap; gap: 8px 22px; }
 
-@media (max-width: 880px) {
+@media (max-width: 1020px) {
   .nav .nav-link { display: none; }
   .menu { display: block; }
   .site-header .wrap { height: 76px; }

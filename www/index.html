@@ -449,6 +449,10 @@
       .join { gap: 0; }
       section { padding-top: 88px; }
       .compare th:nth-child(2), .compare td:nth-child(2) { display: none; }
+      /* A narrower stage centred on the head of the chains, so phones see the miner and tickets at a readable size. */
+      .plate .chains { --stage-w: 760px; --stage-h: 380px; --world-shift: -270px; }
+      .plate .chains-world { top: 78%; }
+      .plate .chains-label { display: none; }
     }
     @media (max-width: 480px) {
       .odds { padding: 22px 18px 18px; }
@@ -456,6 +460,10 @@
       .mini-head { font-size: 14px; }
       .compare { font-size: 16px; }
       .compare td:first-child { font-size: 18px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .chains-run, .chains-anchor > i, .chains-level.lg .chains-link { transition: none; }
+      .chains-anchor > i::after { animation: none; }
     }
   </style>
 </head>
