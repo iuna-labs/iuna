@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- Source for www/assets/og.png, the 1200×630 link-preview card. Render it with
+     scripts/render-og-card.sh after changing it. Colours and fonts follow www/assets/site.css. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Young Serif"; src: url("../www/assets/fonts/young-serif-latin-400-normal.woff2") format("woff2"); }
+  @font-face { font-family: "Newsreader"; font-style: normal; font-weight: 200 800; src: url("../www/assets/fonts/newsreader-latin-wght-normal.woff2") format("woff2-variations"); }
+  @font-face { font-family: "Newsreader"; font-style: italic; font-weight: 200 800; src: url("../www/assets/fonts/newsreader-latin-wght-italic.woff2") format("woff2-variations"); }
+  :root {
+    --paper: #f5f1e8; --card: #faf7f0; --ink: #1d1b17; --ink-2: #5a544a; --rule: #ddd5c3;
+    --red: #b3361e; --gold: #8a5f10;
+    --display: "Young Serif", Georgia, serif; --serif: "Newsreader", Georgia, serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+  body { background: var(--paper); color: var(--ink); font-family: var(--serif); }
+  .card { position: relative; width: 1200px; height: 630px; display: grid; grid-template-columns: 1fr 400px; gap: 56px; align-items: center; padding: 0 80px; }
+  .brand { position: absolute; left: 80px; top: 64px; display: flex; align-items: center; gap: 12px; font: 400 40px var(--display); }
+  .brand svg { width: 32px; height: 32px; color: var(--red); }
+  .url { position: absolute; left: 80px; bottom: 60px; font: italic 26px var(--serif); color: var(--ink-2); }
+  .label { font: italic 28px var(--serif); color: var(--red); }
+  h1 { font: 400 76px/1.06 var(--display); letter-spacing: -.01em; margin: 10px 0 0; }
+  h1 em { font-family: var(--serif); font-style: italic; color: var(--red); }
+  .odds { border: 1px solid var(--rule); border-radius: 20px; background: var(--card); padding: 30px 30px 26px; }
+  .odds h2 { font: 400 26px var(--display); margin: 0 0 22px; }
+  .minis { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .mini { margin: 0; --c: var(--gold); }
+  .mini.poe { --c: var(--red); }
+  .head { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; font: 400 21px var(--display); }
+  .head svg { width: 22px; height: 22px; }
+  .chart { display: block; width: 100%; height: auto; overflow: visible; }
+  .axis { fill: none; stroke: #b9b09c; stroke-width: 1.2; }
+  .area { fill: var(--c); opacity: .2; }
+  .line { fill: none; stroke: var(--c); stroke-width: 3; stroke-linecap: round; }
+  .note { margin-top: 10px; color: var(--c); font: italic 20px/1.25 var(--serif); }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="9.4" cy="7.6" r="2.8" fill="currentColor"/><path d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></svg>iuna</div>
+
+  <div>
+    <span class="label">Mainnet · live</span>
+    <h1>Decentralization through <em>fair</em> mining.</h1>
+  </div>
+
+  <div class="odds">
+    <h2>Who gets the better odds?</h2>
+    <div class="minis">
+      <figure class="mini">
+        <div class="head"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="10" fill="#f7931a"/><text x="10" y="14.4" text-anchor="middle" fill="#fff" font-size="13" font-weight="800" font-family="Helvetica, Arial, sans-serif" transform="rotate(12 10 10)">₿</text></svg>Bitcoin</div>
+        <svg class="chart" viewBox="0 0 120 92">
+          <path class="area" d="M12 77.6 C48 76 68 68 80 52 S100 18 116 14.2 L116 82 L12 82 Z"/>
+          <path class="axis" d="M12 6V82H118"/>
+          <path class="line" d="M12 77.6 C48 76 68 68 80 52 S100 18 116 14.2"/>
+        </svg>
+        <div class="note">Big holders<br>take the most</div>
+      </figure>
+      <figure class="mini poe">
+        <div class="head"><svg viewBox="0 0 32 32"><circle cx="9.4" cy="7.6" r="2.8" fill="var(--red)"/><path d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13" fill="none" stroke="var(--red)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></svg>iuna</div>
+        <svg class="chart" viewBox="0 0 120 92">
+          <path class="area" d="M12 52.6 H116 V82 H12 Z"/>
+          <path class="axis" d="M12 6V82H118"/>
+          <path class="line" d="M12 52.6 H116"/>
+        </svg>
+        <div class="note">Same odds<br>for everyone</div>
+      </figure>
+    </div>
+  </div>
+
+  <div class="url">getiuna.org</div>
+</div>
+</body>
+</html>
