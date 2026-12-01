@@ -4,8 +4,8 @@
   "description": "An open cryptocurrency experiment.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0d0f10",
-  "theme_color": "#0d0f10",
+  "background_color": "#f5f1e8",
+  "theme_color": "#f5f1e8",
   "icons": [
     {
       "src": "/favicon.svg",

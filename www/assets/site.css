@@ -1,0 +1,86 @@
+/* Shared styles for the getiuna.org pages (homepage and downloads). The node, wallet and stats
+   apps keep their own console styling. Fonts are self-hosted under the SIL Open Font License. */
+
+@font-face {
+  font-family: "Young Serif";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/young-serif-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/assets/fonts/newsreader-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Newsreader";
+  font-style: italic;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/assets/fonts/newsreader-latin-wght-italic.woff2") format("woff2-variations");
+}
+
+:root {
+  color-scheme: light;
+  --paper: #f5f1e8;
+  --paper-2: #ece6d8;
+  --card: #faf7f0;
+  --ink: #1d1b17;
+  --ink-2: #5a544a;
+  --rule: #ddd5c3;
+  --red: #b3361e;   /* 5.6:1 on paper */
+  --green: #3d7a4e; /* 4.9:1 on paper */
+  --display: "Young Serif", Georgia, serif;
+  --serif: "Newsreader", Georgia, serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; overflow-x: clip; background: var(--paper); color: var(--ink); font: 19px/1.65 var(--serif); }
+a { color: inherit; text-decoration-color: var(--rule); text-underline-offset: 4px; }
+a:hover { text-decoration-color: var(--red); }
+a:focus-visible, summary:focus-visible, button:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; border-radius: 4px; }
+code { font: 15px var(--mono); background: var(--paper-2); padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 28px; }
+.label { font: italic 17px var(--serif); color: var(--red); }
+
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 999px; border: 1px solid var(--ink); font: 500 16px var(--serif); text-decoration: none; white-space: nowrap; }
+.btn.solid { background: var(--ink); color: var(--paper); }
+.btn:hover { background: var(--red); border-color: var(--red); color: var(--paper); }
+
+/* Header */
+.site-header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 20px; height: 84px; }
+.brand { display: flex; align-items: center; gap: 8px; font: 400 26px var(--display); text-decoration: none; }
+.brand svg { width: 20px; height: 20px; color: var(--red); }
+.nav { display: flex; align-items: center; gap: 28px; font-size: 17px; }
+.nav a:not(.btn) { text-decoration: none; color: var(--ink-2); }
+.nav a:not(.btn):hover, .nav a[aria-current="page"]:not(.btn) { color: var(--ink); }
+.menu { display: none; position: relative; }
+.menu summary { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--rule); border-radius: 999px; cursor: pointer; list-style: none; }
+.menu summary::-webkit-details-marker { display: none; }
+.menu summary svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.menu-panel { position: absolute; right: 0; top: 54px; z-index: 10; display: grid; min-width: 220px; padding: 8px; border: 1px solid var(--rule); border-radius: 14px; background: var(--card); box-shadow: 0 18px 40px -20px rgba(29, 27, 23, .35); }
+.menu-panel a { padding: 10px 14px; border-radius: 8px; text-decoration: none; font-size: 17px; }
+.menu-panel a:hover { background: var(--paper-2); }
+
+/* Footer */
+.site-footer { border-top: 1px solid var(--rule); padding: 40px 0 64px; margin-top: 112px; }
+.site-footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 16px; color: var(--ink-2); font-size: 16px; }
+.site-footer nav { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+
+@media (max-width: 880px) {
+  .nav .nav-link { display: none; }
+  .menu { display: block; }
+  .site-header .wrap { height: 76px; }
+}
+@media (max-width: 480px) {
+  .wrap { padding: 0 16px; }
+  .nav .btn { padding: 10px 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#0d0f10">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f5f1e8">
   <meta name="description" content="iuna is a cryptocurrency where every coin spent on mining buys the same influence, and that influence has to be renewed.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://getiuna.org/">
@@ -12,7 +12,9 @@
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="manifest" href="/site.webmanifest">
-  <meta property="og:title" content="iuna — Mining power that money can't hoard">
+  <link rel="preload" href="/assets/fonts/young-serif-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/newsreader-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <meta property="og:title" content="iuna — Decentralization through fair mining">
   <meta property="og:description" content="A cryptocurrency where every coin spent on mining buys the same influence, whether you hold a little or a lot.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://getiuna.org/">
@@ -24,11 +26,11 @@
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:alt" content="iuna — Help test a different kind of network">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="iuna — Mining power that money can't hoard">
+  <meta name="twitter:title" content="iuna — Decentralization through fair mining">
   <meta name="twitter:description" content="Every coin spent on mining buys the same influence, and nobody stays in control just by having been ahead. Run a mainnet node, or try things out on the testnet.">
   <meta name="twitter:image" content="https://getiuna.org/assets/og.png">
   <meta name="twitter:image:alt" content="iuna — Help test a different kind of network">
-  <title>iuna — Mining power that money can't hoard</title>
+  <title>iuna — Decentralization through fair mining</title>
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -55,260 +57,66 @@
       ]
     }
   </script>
+  <link rel="stylesheet" href="/assets/site.css">
   <style>
-    :root {
-      color-scheme: dark;
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      --bg: #0d0f10;
-      --panel: #15191b;
-      --panel-2: #101315;
-      --line: #273036;
-      --muted: #a8b5bb;
-      --soft: #b7c3c9;
-      --text: #edf2f5;
-      --green: #d5f55f;
-      --cyan: #8de9cd;
-      --blue: #8bdcff;
-      --amber: #ffd070;
-      --section-space: clamp(80px, 9vw, 120px);
-      --radius: 12px;
-      --radius-large: 16px;
-      background: var(--bg);
-      color: var(--text);
-    }
-    * { box-sizing: border-box; }
-    html {
-      max-width: 100%;
-      overflow-x: clip;
-      scroll-behavior: smooth;
-      scroll-padding-top: 72px;
-    }
-    body {
-      margin: 0;
-      max-width: 100%;
-      overflow-x: clip;
-      background:
-        radial-gradient(circle at 12% 0%, rgba(141, 233, 205, .065), transparent 38rem),
-        radial-gradient(circle at 88% 30%, rgba(213, 245, 95, .05), transparent 34rem),
-        var(--bg);
-      color: var(--text);
-    }
-    a { color: var(--green); text-decoration-thickness: 1px; text-underline-offset: 3px; }
-    a:focus-visible, summary:focus-visible { outline: 2px solid var(--green); outline-offset: 4px; border-radius: 4px; }
-    code {
-      color: #c7f5ea;
-      overflow-wrap: anywhere;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: .92em;
-    }
-    .wrap { width: min(1180px, calc(100% - 64px)); margin: 0 auto; }
-    h1 {
-      margin: 0 0 22px;
-      font-size: clamp(46px, 7vw, 84px);
-      font-weight: 820;
-      line-height: .95;
-      letter-spacing: -.045em;
-      text-wrap: balance;
-    }
-    h2 { margin: 0 0 14px; font-size: clamp(30px, 3.6vw, 42px); line-height: 1.06; letter-spacing: -.025em; text-wrap: balance; }
-    h3 { margin: 0 0 8px; font-size: 18px; letter-spacing: -.005em; }
-    p { max-width: 680px; margin: 0; color: var(--soft); font-size: 16px; line-height: 1.6; }
-
-    /* Top bar */
-    .topbar {
-      position: sticky;
-      top: 0;
-      z-index: 100;
-      border-bottom: 1px solid rgba(39, 48, 54, .9);
-      background: rgba(13, 15, 16, .84);
-      backdrop-filter: blur(12px);
-    }
-    .topbar .wrap { display: flex; justify-content: space-between; gap: 18px; align-items: center; min-height: 64px; }
-    .brand { display: flex; gap: 10px; align-items: center; color: var(--text); font-weight: 900; text-decoration: none; }
-    .brand:hover { color: var(--green); }
-    .mark { width: 32px; height: 32px; display: grid; place-items: center; color: var(--green); }
-    .mark svg { width: 24px; height: 24px; display: block; }
-    .nav { display: flex; gap: 22px; align-items: center; font-size: 14px; font-weight: 750; }
-    .nav a { color: var(--muted); text-decoration: none; }
-    .nav a:hover { color: var(--green); }
-    .nav .nav-sep { width: 1px; height: 18px; background: var(--line); }
-    .nav .button { min-height: 36px; color: #11140c; }
-    .nav .button:hover { color: #11140c; }
-    .menu { display: none; position: relative; }
-    .menu summary {
-      display: grid;
-      place-items: center;
-      width: 40px;
-      height: 40px;
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      color: var(--text);
-      cursor: pointer;
-      list-style: none;
-    }
-    .menu summary::-webkit-details-marker { display: none; }
-    .menu summary svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-    .menu-panel {
-      position: absolute;
-      top: calc(100% + 10px);
-      right: 0;
-      display: grid;
-      min-width: 220px;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      padding: 8px;
-      background: var(--panel);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
-    }
-    .menu-panel a { border-radius: 8px; padding: 11px 12px; color: var(--text); font-weight: 750; text-decoration: none; }
-    .menu-panel a:hover { background: var(--panel-2); color: var(--green); }
-
-    /* Buttons */
-    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    .button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      min-height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 0 16px;
-      background: var(--panel);
-      color: var(--text);
-      font-size: 14px;
-      font-weight: 850;
-      text-decoration: none;
-      transition: transform .18s ease, border-color .18s ease, background-color .18s ease;
-    }
-    .button:hover { border-color: var(--green); transform: translateY(-1px); }
-    .button.primary { border-color: var(--green); background: var(--green); color: #11140c; }
-    .button.large { min-height: 50px; padding: 0 22px; font-size: 15px; }
-    .button.discord { border-color: rgba(88, 101, 242, .72); background: rgba(88, 101, 242, .2); color: #eef1ff; }
-    .button.discord:hover { border-color: #8e99ff; background: rgba(88, 101, 242, .3); }
-    .button-icon { width: 18px; height: 18px; flex: 0 0 auto; fill: currentColor; }
-
     /* Hero */
-    .hero { padding: clamp(72px, 9vw, 120px) 0 clamp(48px, 6vw, 72px); }
-    .hero-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1.15fr) minmax(320px, .85fr);
-      gap: clamp(36px, 6vw, 88px);
-      align-items: center;
-    }
-    .hero-grid > * { min-width: 0; }
-    .badge {
-      display: inline-flex;
-      gap: 9px;
-      align-items: center;
-      margin-bottom: 24px;
-      border: 1px solid rgba(213, 245, 95, .32);
-      border-radius: 999px;
-      padding: 6px 12px 6px 10px;
-      background: rgba(213, 245, 95, .06);
-      color: var(--green);
-      font-size: 12px;
-      font-weight: 850;
-      letter-spacing: .04em;
-      text-transform: uppercase;
-    }
-    .pulse { position: relative; width: 8px; height: 8px; border-radius: 999px; background: var(--green); }
-    .pulse::after {
-      content: "";
-      position: absolute;
-      inset: -4px;
-      border-radius: inherit;
-      border: 1px solid var(--green);
-      opacity: 0;
-      animation: pulse 2.4s ease-out infinite;
-    }
-    @keyframes pulse { 0% { transform: scale(.5); opacity: .8; } 100% { transform: scale(1.6); opacity: 0; } }
-    .lead { max-width: 600px; margin-bottom: 32px; color: #e3eaed; font-size: clamp(18px, 1.7vw, 21px); line-height: 1.55; }
-    .hero .actions { gap: 12px 14px; }
+    .hero { display: grid; grid-template-columns: 1.1fr 1fr; gap: 64px; align-items: center; padding: 88px 0 128px; }
+    .hero h1 { font: 400 clamp(42px, 5.4vw, 68px)/1.08 var(--display); margin: 8px 0 28px; letter-spacing: -.01em; }
+    .hero h1 em { font-family: var(--serif); font-style: italic; color: var(--red); }
+    .lede { font-size: 21px; color: var(--ink-2); max-width: 32em; margin: 0 0 36px; }
+    .actions { display: flex; gap: 12px; flex-wrap: wrap; }
 
-    .hero-side { display: grid; gap: 16px; }
-    .how-card { border: 1px solid var(--line); border-radius: var(--radius-large); background: rgba(21, 25, 27, .5); }
-    .how-card-stage { position: relative; height: 170px; overflow: hidden; border-radius: var(--radius-large) var(--radius-large) 0 0; }
-    .chains.mini { position: absolute; left: 0; right: 0; top: 50%; translate: 0 -44%; --zoom: 1.25; }
-    .chains.mini .chains-miner, .chains.mini .chains-tickets, .chains.mini .chains-mempool { display: none; }
-    .how-card-foot { display: flex; justify-content: space-between; gap: 12px; align-items: center; border-top: 1px solid var(--line); padding: 12px 16px 12px 20px; background: rgba(21, 25, 27, .9); border-radius: 0 0 var(--radius-large) var(--radius-large); font-size: 14px; font-weight: 800; }
-    .how-card-foot .button { min-height: 38px; font-size: 13px; }
-
-    /* Hero illustration: how the same $100 is weighted for ordinary people versus large companies */
-    .odds-card {
-      border: 1px solid var(--line);
-      border-radius: var(--radius-large);
-      padding: clamp(22px, 2.6vw, 30px);
-      background: linear-gradient(160deg, rgba(213, 245, 95, .07), rgba(21, 25, 27, .94) 52%);
-      box-shadow: 0 28px 70px rgba(0, 0, 0, .3), inset 0 1px 0 rgba(255, 255, 255, .06);
-    }
-    .odds-card h2 { margin: 0 0 20px; font-size: 20px; letter-spacing: -.01em; }
-    .odds-card > p { margin-bottom: 20px; font-size: 14px; }
-    .minis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-    .mini { --mini-color: var(--muted); min-width: 0; margin: 0; }
-    .mini.pow { --mini-color: var(--amber); }
-    .mini.pos { --mini-color: var(--blue); }
-    .mini.poe { --mini-color: var(--green); }
-    .mini-head { display: flex; gap: 7px; align-items: center; margin-bottom: 8px; font-size: 13px; font-weight: 800; white-space: nowrap; }
+    /* Who gets the better odds: the same $100 weighted for people versus companies. */
+    .odds { border: 1px solid var(--rule); border-radius: 14px; background: var(--card); padding: 28px 28px 22px; --bg: var(--card); }
+    .odds h2 { font: 400 23px var(--display); margin: 0 0 22px; }
+    .minis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    .mini { --mini-color: var(--ink-2); min-width: 0; margin: 0; }
+    .mini.pow { --mini-color: #8a5f10; }
+    .mini.pos { --mini-color: #4f5866; }
+    .mini.poe { --mini-color: var(--red); }
+    .mini-head { display: flex; gap: 7px; align-items: center; margin-bottom: 10px; font: 400 16px var(--display); white-space: nowrap; }
     .mini-head svg { flex: 0 0 auto; width: 18px; height: 18px; }
+    .mini.poe .mini-head svg circle { fill: var(--red); }
+    .mini.poe .mini-head svg path { stroke: var(--red); }
     .mini-chart { display: block; width: 100%; height: auto; overflow: visible; }
-    .mini-axis { fill: none; stroke: #526068; stroke-width: 1; }
+    .mini-axis { fill: none; stroke: #b9b09c; stroke-width: 1; }
     .mini-area { fill: var(--mini-color); }
-    .mini-area.people { opacity: .32; }
-    .mini-area.firms { opacity: .12; }
-    .mini-split { fill: none; stroke: #526068; stroke-width: 1; stroke-dasharray: 2 3; }
-    .mini-who { fill: #8f9da4; }
+    .mini-area.people { opacity: .26; }
+    .mini-area.firms { opacity: .1; }
+    .mini-split { fill: none; stroke: #b9b09c; stroke-width: 1; stroke-dasharray: 2 3; }
+    .mini-who { fill: #8f877a; }
     .mini-who .win { fill: var(--bg); }
     .mini-line { fill: none; stroke: var(--mini-color); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-    .mini-note { margin-top: 8px; color: var(--mini-color); font-size: 11px; font-weight: 850; letter-spacing: .04em; line-height: 1.35; text-transform: uppercase; }
-    .minis-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 16px; align-items: center; margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px; }
-    .minis-axes { display: grid; gap: 2px; color: #8f9da4; font-size: 12px; font-weight: 700; }
-    .minis-foot .button { min-height: 38px; font-size: 13px; }
-
-    /* Live network strip */
-    .live {
-      position: fixed;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      z-index: 90;
-      border-top: 1px solid var(--line);
-      padding-bottom: env(safe-area-inset-bottom);
-      background: rgba(13, 15, 16, .9);
-      backdrop-filter: blur(12px);
-      box-shadow: 0 -10px 30px rgba(0, 0, 0, .25);
-    }
-    .live .wrap { display: flex; align-items: center; min-height: 46px; }
-    .live-title { display: flex; gap: 9px; align-items: center; padding-right: 18px; color: var(--green); font-size: 11px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
-    .live-stat { display: flex; gap: 8px; align-items: baseline; border-left: 1px solid var(--line); padding: 0 18px; white-space: nowrap; }
-    .live-stat > span { color: var(--muted); font-size: 12px; font-weight: 700; }
-    .live-stat .short { display: none; }
-    .live-stat strong { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
-    .live-link { margin-left: auto; padding-left: 18px; font-size: 13px; font-weight: 800; white-space: nowrap; }
-    .live-link a { text-decoration: none; }
-    .live-link a:hover { text-decoration: underline; }
-    .live[data-state="offline"] .live-stat strong { color: var(--muted); }
-    .live:not([data-state="live"]) .live-title { color: var(--muted); }
-    .live:not([data-state="live"]) .pulse { background: var(--muted); }
-    .live:not([data-state="live"]) .pulse::after { display: none; }
-    body { padding-bottom: calc(47px + env(safe-area-inset-bottom)); }
+    .mini-note { margin-top: 10px; color: var(--mini-color); font: italic 16px/1.3 var(--serif); }
+    .minis-foot { margin-top: 18px; border-top: 1px solid var(--rule); padding-top: 14px; }
+    .minis-axes { display: grid; gap: 2px; color: var(--ink-2); font: italic 15px var(--serif); }
+    .odds-link { display: inline-block; margin-top: 16px; font: italic 17px var(--serif); color: var(--red); text-decoration: none; }
+    .odds-link:hover { text-decoration: underline; text-decoration-color: var(--red); }
 
     /* Sections */
-    section { padding: var(--section-space) 0; }
-    section + section { border-top: 1px solid rgba(39, 48, 54, .7); }
-    .kicker { display: block; margin-bottom: 14px; color: var(--green); font-size: 12px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; }
-    .section-head { max-width: 760px; margin-bottom: clamp(36px, 5vw, 56px); }
-    .section-head p { font-size: 17px; }
+    section { padding: 112px 0 0; }
+    main > section:first-of-type { padding-top: 0; }
+    h2.title { font: 400 clamp(32px, 3.8vw, 46px)/1.12 var(--display); margin: 8px 0 20px; max-width: 18em; }
+    .sub { color: var(--ink-2); max-width: 36em; margin: 0 0 56px; font-size: 20px; }
 
-    /* Why iuna */
-    .principles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(20px, 3vw, 40px); }
-    .principle { border-top: 2px solid var(--line); padding-top: 18px; }
-    .principle.green { border-color: var(--green); }
-    .principle.cyan { border-color: var(--cyan); }
-    .principle.amber { border-color: var(--amber); }
-    .principle p { font-size: 15px; }
+    /* Why it's fair */
+    .rules { display: grid; grid-template-columns: 1fr 1fr; gap: 56px 80px; }
+    .rule h3 { font: 400 25px/1.25 var(--display); margin: 0 0 8px; }
+    .rule h3 span { font: italic 20px var(--serif); color: var(--red); margin-right: 10px; }
+    .rule p { margin: 0; color: var(--ink-2); }
 
-    /* How it works */
+    /* How it works: the two-chain scene sits on a dark plate. */
+    .plate { position: relative; overflow: hidden; padding: 28px 24px 18px 0; border-radius: 14px; color: var(--plate-muted);
+      --plate-bg: #1d1b17; --plate-muted: #b0aa95; --plate-soft: #d8d1bb;
+      --bg: var(--plate-bg); --muted: var(--plate-muted); --soft: var(--plate-soft);
+      --lg: #ff7a52; --lg-rgb: 255, 122, 82; --lg-f: #c95a3a; --lg-l: #8f3f28;
+      --hb: #e8e2cc; --hb-rgb: 232, 226, 204; --hb-t: #e8e2cc; --hb-f: #b3ac95; --hb-l: #7d7867;
+      background: var(--plate-bg); }
+    .plate code { background: none; padding: 0; border-radius: 0; }
+    .plate .chains { --world-shift: -40px; }
+    .plate .chains-label { font-family: var(--serif); }
+    .plate .chains-label strong { font: 400 20px var(--display); letter-spacing: 0; text-transform: none; }
+    .plate .chains-label span { font-size: 16px; }
     /* How it works: two chains in 3D */
     .chains-wrap { position: relative; }
     .chains-foot { position: absolute; right: 0; bottom: 4%; }
@@ -351,10 +159,10 @@
       border: 1px solid #34404a;
       border-radius: 14px;
       background:
-        linear-gradient(rgba(141, 233, 205, .05) 1px, transparent 1px) 0 0 / 40px 40px,
-        linear-gradient(90deg, rgba(141, 233, 205, .05) 1px, transparent 1px) 0 0 / 40px 40px,
+        linear-gradient(rgba(var(--hb-rgb), .05) 1px, transparent 1px) 0 0 / 40px 40px,
+        linear-gradient(90deg, rgba(var(--hb-rgb), .05) 1px, transparent 1px) 0 0 / 40px 40px,
         rgba(21, 25, 27, .9);
-      box-shadow: 0 0 80px rgba(141, 233, 205, .06);
+      box-shadow: 0 0 80px rgba(var(--hb-rgb), .06);
     }
     .chains-run { position: absolute; inset: 0; transition: transform .58s cubic-bezier(.3, .7, .3, 1); }
     .chains-level { position: absolute; inset: 0; }
@@ -366,20 +174,20 @@
     .cube > .f { left: 0; top: 100%; width: 100%; height: var(--h); transform-origin: top; transform: rotateX(90deg); }
     .cube > .l { top: 0; right: 100%; width: var(--h); height: 100%; transform-origin: right; transform: rotateY(90deg); }
     .cube.hb { --h: 10px; width: 26px; height: 26px; top: 82px; }
-    .cube.hb > .t { background: #8fe0c9; }
+    .cube.hb > .t { background: var(--hb-t); }
     .cube.spawn { animation: chains-spawn .6s cubic-bezier(.25, .8, .35, 1.2) both; }
     .cube.hb.spawn { animation: chains-mined 1.35s linear both; }
     .cube.spawn > .t { animation: chains-flash 1.4s ease-out both; }
     .cube.lg.spawn { animation-duration: .8s; }
-    .cube.hb > .f { background: #4f9c86; }
-    .cube.hb > .l { background: #2f6456; }
+    .cube.hb > .f { background: var(--hb-f); }
+    .cube.hb > .l { background: var(--hb-l); }
     .cube.lg { --h: 22px; width: 42px; height: 42px; top: 74px; }
-    .cube.lg > .t { background: var(--green); box-shadow: 0 0 26px rgba(213, 245, 95, .35); }
-    .cube.lg > .f { background: #8fa83a; }
-    .cube.lg > .l { background: #5f7027; }
+    .cube.lg > .t { background: var(--lg); box-shadow: 0 0 26px rgba(var(--lg-rgb), .35); }
+    .cube.lg > .f { background: var(--lg-f); }
+    .cube.lg > .l { background: var(--lg-l); }
     .chains-link { position: absolute; height: 2px; top: 94px; border-radius: 2px; transform: translateZ(5px); }
-    .chains-level.hb .chains-link { background: rgba(141, 233, 205, .35); }
-    .chains-level.lg .chains-link { height: 3px; transform: translateZ(11px); background: rgba(213, 245, 95, .45); transition: width .7s ease-out; }
+    .chains-level.hb .chains-link { background: rgba(var(--hb-rgb), .35); }
+    .chains-level.lg .chains-link { height: 3px; transform: translateZ(11px); background: rgba(var(--lg-rgb), .45); transition: width .7s ease-out; }
     .chains-level.hb .chains-link.spawn { animation: chains-fade .5s ease-out both; }
     .chains-anchor { position: absolute; top: 95px; width: 2px; transform: translateZ(36px); }
     .chains-anchor > i {
@@ -391,7 +199,7 @@
       transform-origin: top;
       transition: height .6s ease-out;
       transform: rotateX(90deg);
-      background: linear-gradient(0deg, rgba(141, 233, 205, .7), rgba(213, 245, 95, .7));
+      background: linear-gradient(0deg, rgba(var(--hb-rgb), .7), rgba(var(--lg-rgb), .7));
     }
     .chains-anchor > i::after {
       content: "";
@@ -401,7 +209,7 @@
       height: 14px;
       border-radius: 6px;
       background: #fff;
-      box-shadow: 0 0 10px var(--green);
+      box-shadow: 0 0 10px var(--lg);
       animation: chains-spark 1.6s ease-in infinite;
     }
     .chains-label {
@@ -416,9 +224,9 @@
     }
     .chains-label strong { font-size: 14px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; }
     .chains-label.lg { top: 14%; left: 9%; }
-    .chains-label.lg strong { color: var(--green); }
+    .chains-label.lg strong { color: var(--lg); }
     .chains-label.hb { top: 56%; right: 12%; text-align: right; }
-    .chains-label.hb strong { color: var(--cyan); }
+    .chains-label.hb strong { color: var(--hb); }
     .chains-label.utxo { bottom: 4%; left: 14%; }
     .chains-label.utxo strong { color: var(--soft); }
     .chains-reward {
@@ -427,12 +235,12 @@
       left: 50%;
       padding: 3px 8px;
       border-radius: 999px;
-      background: var(--green);
+      background: var(--lg);
       color: #11140c;
       font-size: 12px;
       font-weight: 900;
       white-space: nowrap;
-      box-shadow: 0 0 18px rgba(213, 245, 95, .45);
+      box-shadow: 0 0 18px rgba(var(--lg-rgb), .45);
       transform: translateZ(32px) rotateZ(22deg) rotateX(-60deg) translate(-50%, -50%);
       animation: chains-reward 2.8s ease-out both;
     }
@@ -444,7 +252,7 @@
       top: -28px;
       width: 30px;
       height: 18px;
-      border: 1.5px solid var(--green);
+      border: 1.5px solid var(--lg);
       border-radius: 4px;
       background: rgba(30, 36, 22, .95);
     }
@@ -456,13 +264,13 @@
       height: 6px;
       border-radius: 999px;
       background: var(--bg);
-      border: 1.5px solid var(--green);
+      border: 1.5px solid var(--lg);
     }
     .chains-tickets .ticket::before { left: -4.5px; clip-path: inset(0 0 0 50%); }
     .chains-tickets .ticket::after { right: -4.5px; clip-path: inset(0 50% 0 0); }
     .chains-tickets .ticket:nth-child(1) { transform: translate(-7px, 5px) rotate(-10deg); opacity: .55; }
     .chains-tickets .ticket:nth-child(2) { transform: translate(6px, 4px) rotate(8deg); opacity: .75; }
-    .chains-tickets .stack-label { position: absolute; left: -40px; top: -48px; width: 80px; color: var(--green); font-size: 11px; font-weight: 900; letter-spacing: .06em; text-align: center; text-transform: uppercase; }
+    .chains-tickets .stack-label { position: absolute; left: -40px; top: -48px; width: 80px; color: var(--lg); font-size: 11px; font-weight: 900; letter-spacing: .06em; text-align: center; text-transform: uppercase; }
     .chains-mempool { position: absolute; left: 948px; top: 95px; transform: translateZ(138px); }
     .chains-mempool > .pool { position: absolute; left: 0; top: 0; transform: rotateZ(22deg) rotateX(-60deg); }
     .chains-mempool .pool-box {
@@ -491,9 +299,9 @@
       top: -163px;
       width: 112px;
       height: 171px;
-      border: 1.5px solid rgba(213, 245, 95, .4);
+      border: 1.5px solid rgba(var(--lg-rgb), .4);
       border-radius: 14px;
-      background: rgba(213, 245, 95, .035);
+      background: rgba(var(--lg-rgb), .035);
     }
     .chains-tickets .node-frame > span {
       position: absolute;
@@ -502,7 +310,7 @@
       padding: 1px 8px;
       border-radius: 999px;
       background: var(--bg);
-      color: var(--green);
+      color: var(--lg);
       font-size: 11px;
       font-weight: 900;
       letter-spacing: .06em;
@@ -512,17 +320,18 @@
     .chains-miner { position: absolute; left: 1125px; top: 95px; transform: translateZ(2px); }
     .chains-miner > .card {
       position: absolute;
-      left: -78px;
+      left: -90px;
       bottom: 0;
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 5px;
-      width: 156px;
-      border: 1.5px solid rgba(141, 233, 205, .4);
+      width: 168px;
+      border: 1.5px solid rgba(var(--hb-rgb), .4);
       border-radius: 14px;
       align-content: start;
       height: 176px;
-      padding: 18px 18px 12px;
-      background: rgba(141, 233, 205, .035);
+      padding: 18px 14px 12px;
+      background: rgba(var(--hb-rgb), .035);
       text-align: center;
       transform: rotateZ(22deg) rotateX(-60deg);
       transform-origin: bottom center;
@@ -535,14 +344,14 @@
       padding: 1px 8px;
       border-radius: 999px;
       background: var(--bg);
-      color: var(--cyan);
+      color: var(--hb);
       font-size: 11px;
       font-weight: 900;
       letter-spacing: .06em;
       text-transform: uppercase;
       transform: translateX(-50%);
     }
-    .chains-miner strong { white-space: nowrap; color: var(--cyan); font-size: 11px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; }
+    .chains-miner strong { white-space: nowrap; color: var(--hb); font-size: 11px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; }
     .chains-miner code { color: var(--soft); font-size: 11px; letter-spacing: .02em; }
     .chains-miner .nonce { color: var(--muted); font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; }
     .chains-miner .miner-pool-label { color: var(--soft); font-size: 11px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; }
@@ -559,18 +368,18 @@
       padding: 6px;
       background: rgba(13, 15, 16, .6);
     }
-    .chains-miner .miner-pool > i { width: 16px; height: 10px; border: 1.5px solid var(--green); border-radius: 2px; background: rgba(30, 36, 22, .95); animation: pool-in .4s ease-out both; }
+    .chains-miner .miner-pool > i { width: 16px; height: 10px; border: 1.5px solid var(--lg); border-radius: 2px; background: rgba(30, 36, 22, .95); animation: pool-in .4s ease-out both; }
     .chains-miner .miner-pool > i.fly { animation: miner-include .5s cubic-bezier(.4, 0, .6, 1) both; }
     @keyframes miner-include { to { opacity: 0; scale: .5; translate: 37px 129px; } }
-    .chains-miner.found .card { border-color: var(--cyan); box-shadow: 0 0 22px rgba(141, 233, 205, .35); }
-    .chains-miner.found code { color: var(--cyan); }
+    .chains-miner.found .card { border-color: var(--hb); box-shadow: 0 0 22px rgba(var(--hb-rgb), .35); }
+    .chains-miner.found code { color: var(--hb); }
     .chains-tickets .send {
       position: absolute;
       left: -8px;
       top: -24px;
       width: 16px;
       height: 10px;
-      border: 1.5px solid var(--green);
+      border: 1.5px solid var(--lg);
       border-radius: 2px;
       background: rgba(30, 36, 22, .95);
       opacity: 0;
@@ -595,205 +404,104 @@
     @keyframes chains-draw { 50% { filter: brightness(1.8); translate: 0 -4px; } }
     @keyframes chains-spark { 0% { top: 0; opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { top: 82px; opacity: 0; } }
 
-    /* Run a node */
-    .help-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); gap: clamp(28px, 5vw, 64px); align-items: start; }
-    .checklist { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; counter-reset: task; }
-    .checklist li { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 16px; border-top: 1px solid var(--line); padding: 22px 0; }
-    .checklist li:last-child { border-bottom: 1px solid var(--line); }
-    .checklist li::before {
-      counter-increment: task;
-      content: counter(task);
-      display: grid;
-      place-items: center;
-      width: 36px;
-      height: 36px;
-      border: 1px solid rgba(213, 245, 95, .45);
-      border-radius: 999px;
-      color: var(--green);
-      font-weight: 900;
-    }
-    .checklist h3 { margin-bottom: 6px; }
-    .checklist p { font-size: 15px; }
-    .checklist code { white-space: nowrap; overflow-wrap: normal; }
-    .checklist .actions { margin-top: 14px; }
-    .side-card {
-      border: 1px solid var(--line);
-      border-radius: var(--radius-large);
-      padding: 24px;
-      background: rgba(21, 25, 27, .82);
-    }
-    .side-card + .side-card { margin-top: 16px; }
-    .side-card h3 { font-size: 16px; }
-    .side-card p { font-size: 14px; }
-    .side-card ul { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
-    .side-card li { display: flex; gap: 10px; color: var(--soft); font-size: 14px; line-height: 1.45; }
-    .side-card li::before { content: ""; flex: 0 0 auto; width: 6px; height: 6px; margin-top: 7px; border-radius: 999px; background: var(--cyan); }
-    .side-card .button { margin-top: 16px; }
+    /* Compared */
+    .compare { width: 100%; border-collapse: collapse; font-size: 18px; margin-top: 40px; }
+    .compare th { text-align: left; font: italic 400 16px var(--serif); color: var(--ink-2); padding: 0 16px 14px 0; border-bottom: 1px solid var(--ink); }
+    .compare td { padding: 20px 16px 20px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+    .compare td:first-child { font: 400 21px var(--display); width: 20%; }
+    .compare tr.us td { color: var(--red); }
 
-    /* Roadmap */
-    .roadmap { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; margin: 0; padding: 0; list-style: none; }
-    .roadmap li { position: relative; min-width: 0; padding: 0 18px 0 0; }
-    .roadmap li::before { content: ""; position: absolute; top: 11px; left: 26px; right: 0; height: 2px; background: var(--line); }
-    .roadmap li.done::before { background: var(--green); }
-    .roadmap li:last-child::before { display: none; }
-    .roadmap-dot {
-      position: relative;
-      display: grid;
-      place-items: center;
-      width: 24px;
-      height: 24px;
-      margin-bottom: 18px;
-      border: 2px solid #4a565c;
-      border-radius: 999px;
-      background: var(--bg);
-      color: var(--muted);
-      font-size: 11px;
-      font-weight: 900;
-    }
-    .roadmap li.done .roadmap-dot { border-color: var(--green); color: var(--green); }
-    .roadmap li.now .roadmap-dot { border-color: var(--amber); color: var(--amber); box-shadow: 0 0 18px rgba(255, 208, 112, .25); }
-    .roadmap-status { display: block; margin-bottom: 6px; color: var(--muted); font-size: 11px; font-weight: 900; letter-spacing: .05em; text-transform: uppercase; }
-    .roadmap li.done .roadmap-status { color: var(--green); }
-    .roadmap li.now .roadmap-status { color: var(--amber); }
-    .roadmap h3 { font-size: 16px; }
-    .roadmap p { font-size: 14px; line-height: 1.5; }
+    /* Run a node and roadmap */
+    .join { display: grid; grid-template-columns: 1.2fr 1fr; gap: 96px; }
+    .steps { list-style: none; margin: 36px 0 0; padding: 0; counter-reset: s; }
+    .steps li { padding: 0 0 28px 44px; position: relative; color: var(--ink-2); }
+    .steps li::before { counter-increment: s; content: counter(s); position: absolute; left: 0; top: -2px; font: 400 24px var(--display); color: var(--red); }
+    .steps b { display: block; font: 400 21px var(--display); color: var(--ink); margin-bottom: 2px; }
+    .road { list-style: none; margin: 36px 0 0; padding: 0; }
+    .road li { position: relative; padding: 0 0 30px 40px; }
+    .road li:last-child { padding-bottom: 0; }
+    .road li::before { content: ""; position: absolute; left: 8px; top: 16px; bottom: -16px; border-left: 2px solid var(--green); }
+    .road li.now::before, .road li.next::before { border-left-style: dashed; border-left-color: #b9b09c; }
+    .road li:last-child::before { display: none; }
+    .road .dot { position: absolute; left: 0; top: 6px; width: 18px; height: 18px; border-radius: 50%; background: var(--green); display: grid; place-items: center; }
+    .road .dot svg { width: 12px; height: 12px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .road .now .dot { background: var(--red); box-shadow: 0 0 0 5px rgba(179, 54, 30, .16); }
+    .road .next .dot { background: var(--paper); border: 2px solid var(--ink); }
+    .road .st { font: italic 16px var(--serif); color: var(--ink-2); }
+    .road .now .st { color: var(--red); }
+    .road b { display: block; font: 400 21px/1.3 var(--display); color: var(--ink); }
+    .road p { margin: 2px 0 0; color: var(--ink-2); font-size: 17px; }
 
     /* FAQ */
-    .faq { max-width: 860px; border-top: 1px solid var(--line); }
-    .faq details { border-bottom: 1px solid var(--line); }
-    .faq summary {
-      display: flex;
-      justify-content: space-between;
-      gap: 20px;
-      align-items: center;
-      padding: 22px 0;
-      color: var(--text);
-      font-size: 17px;
-      font-weight: 750;
-      cursor: pointer;
-      list-style: none;
-    }
-    .faq summary::-webkit-details-marker { display: none; }
-    .faq summary::after { content: "+"; flex: 0 0 auto; color: var(--green); font-size: 22px; font-weight: 500; line-height: 1; transition: transform .18s ease; }
-    .faq details[open] summary::after { transform: rotate(45deg); }
-    .faq details p { padding: 0 0 22px; font-size: 15px; }
-    .faq details p + p { margin-top: -10px; }
+    #faq { max-width: 760px; }
+    .faq-list { margin-top: 40px; }
+    details.qa { border-bottom: 1px solid var(--rule); padding: 22px 0; }
+    details.qa:first-of-type { border-top: 1px solid var(--rule); }
+    details.qa summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; gap: 20px; font: 400 22px var(--display); }
+    details.qa summary::-webkit-details-marker { display: none; }
+    details.qa summary::after { content: "+"; color: var(--red); font-family: var(--serif); }
+    details.qa[open] summary::after { content: "–"; }
+    details.qa p { color: var(--ink-2); margin: 10px 0 0; }
 
-    /* Closing call to action */
-    .closing {
-      position: relative;
-      overflow: hidden;
-      border: 1px solid rgba(141, 233, 205, .22);
-      border-radius: var(--radius-large);
-      padding: clamp(36px, 5vw, 60px);
-      background: linear-gradient(135deg, rgba(141, 233, 205, .07), rgba(21, 25, 27, .92) 62%);
-      text-align: center;
+    @media (max-width: 880px) {
+      .hero, .rules, .join { grid-template-columns: 1fr; }
+      .hero { gap: 56px; padding: 40px 0 96px; }
+      .join { gap: 0; }
+      section { padding-top: 88px; }
+      .compare th:nth-child(2), .compare td:nth-child(2) { display: none; }
     }
-    .closing h2 { max-width: 720px; margin: 0 auto 14px; }
-    .closing p { margin: 0 auto 28px; }
-    .closing .actions { justify-content: center; }
-    #join { border-top: 0; padding-top: 0; }
-
-    .footer { border-top: 1px solid var(--line); padding: 28px 0; background: rgba(9, 11, 12, .48); color: #98a5ab; font-size: 14px; }
-    .footer-inner { display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
-    .footer nav { display: flex; flex-wrap: wrap; gap: 6px 18px; }
-    .footer a { color: var(--muted); text-decoration: none; }
-    .footer a:hover { color: var(--green); }
-
-    @media (max-width: 1020px) {
-      .how-card { display: none; }
-      .nav { display: none; }
-      .menu { display: block; }
-      .roadmap { grid-template-columns: 1fr; gap: 0; }
-      .roadmap li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 0 18px; padding: 0 0 26px; }
-      .roadmap li::before { top: 26px; bottom: 0; left: 11px; right: auto; width: 2px; height: auto; }
-      .roadmap-dot { grid-row: 1 / span 3; margin: 0; }
-    }
-    @media (max-width: 860px) {
-      .wrap { width: min(100% - 32px, 1180px); }
-      .hero-grid, .help-grid { grid-template-columns: 1fr; }
-      .live .wrap { min-height: 52px; }
-      .live-title, .live-stat.optional { display: none; }
-      .live-stat { display: grid; gap: 1px; padding: 0 12px; }
-      .live-stat:first-of-type { border-left: 0; padding-left: 0; }
-      .live-stat .short { display: inline; }
-      .live-stat .full { display: none; }
-      .live-stat > span { font-size: 10px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
-      .live-link { padding-left: 12px; }
-      body { padding-bottom: calc(53px + env(safe-area-inset-bottom)); }
-      .principles { grid-template-columns: 1fr; }
-      .chains { --stage-w: 760px; --stage-h: 380px; --world-shift: -230px; }
-      .chains-world { top: 78%; }
-      .chains-label { display: none; }
-      .closing { text-align: left; }
-      .closing h2, .closing p { margin-left: 0; }
-      .closing .actions { justify-content: flex-start; }
-    }
-    @media (max-width: 520px) {
-      .hero .actions .button, .closing .actions .button { width: 100%; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      html { scroll-behavior: auto; }
-      .button, .faq summary::after { transition: none; }
-      .button:hover { transform: none; }
-      .pulse::after { animation: none; }
-      .chains-run, .chains-anchor > i, .chains-level.lg .chains-link { transition: none; }
-      .chains-anchor > i::after { animation: none; }
+    @media (max-width: 480px) {
+      .odds { padding: 22px 18px 18px; }
+      .minis { gap: 10px; }
+      .mini-head { font-size: 14px; }
+      .compare { font-size: 16px; }
+      .compare td:first-child { font-size: 18px; }
     }
   </style>
 </head>
 <body>
-  <svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute">
-    <symbol id="discord-icon" viewBox="0 0 24 24">
-      <path d="M19.54 5.34A16.9 16.9 0 0 0 15.35 4a11.7 11.7 0 0 0-.54 1.1 15.8 15.8 0 0 0-4.62 0A11.7 11.7 0 0 0 9.65 4a16.9 16.9 0 0 0-4.19 1.34C2.81 9.28 2.09 13.12 2.45 16.9A16.8 16.8 0 0 0 7.59 19.5a12.8 12.8 0 0 0 1.1-1.79 10.9 10.9 0 0 1-1.73-.83c.14-.1.28-.21.42-.32a12.1 12.1 0 0 0 9.24 0c.14.11.28.22.42.32-.55.32-1.13.6-1.74.83.32.63.69 1.23 1.1 1.79a16.8 16.8 0 0 0 5.15-2.6c.42-4.38-.72-8.18-2.01-11.56ZM9.32 14.57c-1 0-1.82-.92-1.82-2.04 0-1.13.8-2.05 1.82-2.05 1.02 0 1.84.92 1.82 2.05 0 1.12-.8 2.04-1.82 2.04Zm5.36 0c-1 0-1.82-.92-1.82-2.04 0-1.13.8-2.05 1.82-2.05 1.02 0 1.84.92 1.82 2.05 0 1.12-.8 2.04-1.82 2.04Z"></path>
-    </symbol>
-  </svg>
-
-  <div class="topbar">
+  <div class="site-header">
     <div class="wrap">
-      <a class="brand" href="/"><span class="mark" aria-hidden="true"><svg viewBox="0 0 32 32" focusable="false"><circle cx="9.4" cy="7.6" r="2.8" fill="currentColor"></circle><path d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"></path></svg></span><span>iuna</span></a>
+      <a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="9.4" cy="7.6" r="2.8" fill="currentColor"></circle><path d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"></path></svg><span>iuna</span></a>
       <nav class="nav" aria-label="Main">
-        <a href="#why">Why iuna</a>
-        <a href="#how">How it works</a>
-        <a href="#help">Run a node</a>
-        <a href="#roadmap">Roadmap</a>
-        <a href="#faq">FAQ</a>
-        <span class="nav-sep" aria-hidden="true"></span>
-        <a href="https://stats.getiuna.org/">Stats</a>
-        <a href="https://wallet.getiuna.org/">Wallet</a>
-        <a class="button primary" href="/downloads/">Download</a>
+        <a class="nav-link" href="#why">Why it's fair</a>
+        <a class="nav-link" href="#how">How it works</a>
+        <a class="nav-link" href="#help">Run a node</a>
+        <a class="nav-link" href="#roadmap">Roadmap</a>
+        <a class="nav-link" href="#faq">FAQ</a>
+        <a class="nav-link" href="https://stats.getiuna.org/">Stats</a>
+        <a class="nav-link" href="https://wallet.getiuna.org/">Wallet</a>
+        <a class="btn solid" href="/downloads/">Download</a>
+        <details class="menu">
+          <summary aria-label="Open menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg></summary>
+          <div class="menu-panel">
+            <a href="#why">Why it's fair</a>
+            <a href="#how">How it works</a>
+            <a href="#help">Run a node</a>
+            <a href="#roadmap">Roadmap</a>
+            <a href="#faq">FAQ</a>
+            <a href="https://stats.getiuna.org/">Stats</a>
+            <a href="https://wallet.getiuna.org/">Wallet</a>
+          </div>
+        </details>
       </nav>
-      <details class="menu">
-        <summary aria-label="Open menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg></summary>
-        <nav class="menu-panel" aria-label="Main">
-          <a href="#why">Why iuna</a>
-          <a href="#how">How it works</a>
-          <a href="#help">Run a node</a>
-          <a href="#roadmap">Roadmap</a>
-          <a href="#faq">FAQ</a>
-          <a href="https://stats.getiuna.org/">Stats</a>
-          <a href="https://wallet.getiuna.org/">Wallet</a>
-          <a href="/downloads/">Downloads</a>
-        </nav>
-      </details>
     </div>
   </div>
 
-  <header class="hero">
-    <div class="wrap hero-grid">
+  <main class="wrap">
+    <header class="hero">
       <div>
-        <div class="badge"><span class="pulse" aria-hidden="true"></span> Mainnet · live</div>
-        <h1>Nobody gets to keep the network.</h1>
-        <p class="lead">Most networks hand lasting control to whoever is already biggest. In iuna, mining weight comes from a ticket that expires within a day. Every coin spent counts the same for small and large holders, and staying influential means paying again.</p>
+        <span class="label">Mainnet · live</span>
+        <h1>Decentralization through <em>fair</em> mining.</h1>
+        <p class="lede">When bigger miners get more out of every coin, wealth snowballs into control and networks end up in a few hands. In iuna, mining weight grows exactly in step with what you spend: twice the money, twice the say, never more. And it runs out within a day, so nobody grows into owning the network.</p>
         <div class="actions">
-          <a class="button primary large" href="/downloads/">Download iuna</a>
-          <a class="button discord large" href="https://discord.gg/wdk8cjkj2G" target="_blank" rel="noopener noreferrer"><svg class="button-icon" aria-hidden="true" focusable="false"><use href="#discord-icon"></use></svg><span>Join Discord</span></a>
+          <a class="btn solid" href="/downloads/">Download iuna</a>
+          <a class="btn" href="https://discord.gg/wdk8cjkj2G" target="_blank" rel="noopener noreferrer">Join Discord</a>
         </div>
       </div>
-      <div class="hero-side">
-      <aside class="odds-card" aria-labelledby="odds-title">
+      <aside class="odds" aria-labelledby="odds-title">
         <h2 id="odds-title">Who gets the better odds?</h2>
-        <div class="minis">
+<div class="minis">
           <figure class="mini pow" data-curve="pow">
             <div class="mini-head"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="#f7931a"></circle><text x="10" y="14.4" text-anchor="middle" fill="#fff" font-size="13" font-weight="800" font-family="Inter, ui-sans-serif, system-ui, sans-serif" transform="rotate(12 10 10)">₿</text></svg><span>Bitcoin</span></div>
             <svg class="mini-chart" viewBox="0 0 120 100" role="img" aria-label="Bitcoin, Proof of Work: ordinary people get little of the chance; most of it sits with large companies that can afford specialized ASICs at scale.">
@@ -827,74 +535,28 @@
         </div>
         <div class="minis-foot">
           <div class="minis-axes" aria-hidden="true"><span>↑ Chance per block for the same $100</span><span>→ Wealth already owned: people to companies</span></div>
-          <a class="button" href="#why">Why this matters</a>
         </div>
+        <a class="odds-link" href="#how">See how it works <span aria-hidden="true">↓</span></a>
       </aside>
-      <aside class="how-card" aria-label="How it works">
-        <div class="how-card-stage">
-        <div class="chains mini" aria-hidden="true">
-          <div class="chains-stage">
-            <div class="chains-world">
-              <div class="chains-floor"></div>
-              <div class="chains-miner">
-                <div class="card"><span class="pill">Node</span><span class="miner-pool-label">Mempool</span><span class="miner-pool"></span><strong>Heartbeat miner</strong><code data-hash>3f9a1c07e2b4</code><span class="nonce">nonce <span data-nonce>0</span></span></div>
-              </div>
-              <div class="chains-mempool">
-                <div class="pool"><span class="pool-label">Mempool</span><div class="pool-box"></div></div>
-              </div>
-              <div class="chains-tickets">
-                <div class="stack"><span class="node-frame"><span>Node</span></span><span class="ticket"></span><span class="ticket"></span><span class="ticket"></span><span class="stack-label">Tickets</span><span class="send"></span></div>
-              </div>
-              <div class="chains-run">
-                <div class="chains-level hb"></div>
-                <div class="chains-anchors"></div>
-                <div class="chains-level lg"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-        </div>
-        <div class="how-card-foot">
-          <span>Two chains, one shared state</span>
-          <a class="button primary" href="#how">How it works</a>
-        </div>
-      </aside>
-      </div>
-    </div>
-  </header>
+    </header>
 
-  <main>
     <section id="why">
-      <div class="wrap">
-        <div class="section-head">
-          <span class="kicker">Why iuna</span>
-          <h2>Influence you have to keep earning</h2>
-          <p>In most networks, whoever already controls the most hardware or capital keeps the most say. iuna tests a different balance: Heartbeat mining stays open to anyone, and Ledger mining weight has to be paid for again and again. A ticket's budget is not staked but spent: it goes to Heartbeat miners, is never refunded, and the weight it buys expires within a day.</p>
-        </div>
-        <div class="principles">
-          <div class="principle green">
-            <h3>No scale advantage</h3>
-            <p>Every coin spent buys the same weight, whether you hold a little or a lot. Being bigger never makes a coin count for more: weight grows only in step with what you pay.</p>
-          </div>
-          <div class="principle cyan">
-            <h3>Open entry</h3>
-            <p>Anyone can mine SHA-256 Heartbeats. Ticket budgets and Ledger fees reward the work they publish.</p>
-          </div>
-          <div class="principle amber">
-            <h3>Built in the open</h3>
-            <p>Protocol, code and design are public. Anyone can check how iuna works and verify every rule for themselves.</p>
-          </div>
-        </div>
+      <span class="label">Why it's fair</span>
+      <h2 class="title">Four rules, checked by every node.</h2>
+      <p class="sub">No one can bend them in their own favour, because every node verifies every block against them.</p>
+      <div class="rules">
+        <div class="rule"><h3><span>i</span>Same price for everyone.</h3><p>A ticket's weight is exactly its budget. No bulk rate and no bonus for size: ten times the budget buys ten times the weight, never eleven.</p></div>
+        <div class="rule"><h3><span>ii</span>Owning gives no say.</h3><p>Coins sitting in a wallet carry no weight and earn none. Only what you spend on a ticket counts, however much you already hold.</p></div>
+        <div class="rule"><h3><span>iii</span>Influence expires.</h3><p>A ticket lives at most 1,440 Heartbeats, about a day. Its budget goes to Heartbeat miners and is never refunded, so a lasting say means paying again and again.</p></div>
+        <div class="rule"><h3><span>iv</span>Nobody started ahead.</h3><p>No premine, no founder share, no sale. The single genesis coin went to a key whose secret is public, and every other coin came from the lottery.</p></div>
       </div>
     </section>
 
     <section id="how">
-      <div class="wrap">
-        <div class="section-head">
-          <span class="kicker">How it works</span>
-          <h2>Two chains, one shared state</h2>
-          <p>A Proof-of-Work Heartbeat Chain keeps the clock. A Ledger Chain settles payments through a lottery whose tickets are bought with Proof of Expenditure. Every full node validates both, plus their shared UTXO state.</p>
-        </div>
+      <span class="label">How it works</span>
+      <h2 class="title">Two chains, one shared state.</h2>
+      <p class="sub">A Proof-of-Work Heartbeat Chain keeps the clock, paid from ticket budgets. About every ten Heartbeats, a lottery among tickets bought with Proof of Expenditure picks who settles the next Ledger block. Every full node validates both.</p>
+      <div class="plate">
         <div class="chains-wrap">
         <div class="chains" aria-hidden="true">
           <div class="chains-stage">
@@ -920,159 +582,60 @@
             <div class="chains-label utxo"><strong>Shared UTXO state</strong><span>One set of coins under both chains</span></div>
           </div>
         </div>
-        <div class="chains-foot">
-          <a class="button" href="https://github.com/iuna-labs/iuna/blob/main/docs/protocol.md" target="_blank" rel="noopener noreferrer">Read the protocol</a>
-        </div>
         </div>
       </div>
     </section>
 
-    <section id="help">
-      <div class="wrap">
-        <div class="section-head">
-          <span class="kicker">Run a node</span>
-          <h2>The network needs independent nodes</h2>
-          <p>Every node on a different machine, network or operating system makes iuna stronger and more decentralized.</p>
-        </div>
-        <div class="help-grid">
-          <ol class="checklist">
-            <li>
-              <div>
-                <h3>Install and start a node</h3>
-                <p>Download the desktop app for macOS or Windows, or the node for Linux. You can also build it from source with <code>cargo run --release</code>.</p>
-                <div class="actions"><a class="button primary" href="/downloads/">Download iuna</a></div>
-              </div>
-            </li>
-            <li>
-              <div>
-                <h3>Let it sync and stay online</h3>
-                <p>The node finds peers and validates both chains from the very first block. If you can, allow inbound TCP port <code>9444</code> so other nodes can reach yours.</p>
-              </div>
-            </li>
-            <li>
-              <div>
-                <h3>Report what you see</h3>
-                <p>Crashes, stuck syncs, odd balances, confusing screens: post them on Discord or open an issue on GitHub.</p>
-                <div class="actions">
-                  <a class="button discord" href="https://discord.gg/wdk8cjkj2G" target="_blank" rel="noopener noreferrer"><svg class="button-icon" aria-hidden="true" focusable="false"><use href="#discord-icon"></use></svg><span>Join Discord</span></a>
-                  <a class="button" href="https://github.com/iuna-labs/iuna/issues" target="_blank" rel="noopener noreferrer">Open an issue</a>
-                </div>
-              </div>
-            </li>
-          </ol>
-          <div>
-            <div class="side-card">
-              <h3>Worth testing</h3>
-              <ul>
-                <li>Syncing from scratch and after downtime</li>
-                <li>Reorgs and competing branches</li>
-                <li>Buying mining tickets and winning Ledger blocks</li>
-                <li>Sending, receiving and restoring wallets</li>
-                <li>Recovery after crashes or full disks</li>
-              </ul>
-            </div>
-            <div class="side-card">
-              <h3>Just want a wallet?</h3>
-              <p>Send and receive IUNA from your browser. No node needed, and your encrypted seed stays on your device.</p>
-              <a class="button" href="https://wallet.getiuna.org/">Open the web wallet</a>
-            </div>
-          </div>
-        </div>
-      </div>
+    <section id="compared">
+      <span class="label">Compared</span>
+      <h2 class="title">Where the advantage goes.</h2>
+      <table class="compare">
+        <tr><th>Coin</th><th>Who decides blocks</th><th>Does size buy a discount?</th><th>Influence lasts</th></tr>
+        <tr><td>Bitcoin</td><td>The most hashrate</td><td>Yes: ASIC farms, cheap power</td><td>While the machines run</td></tr>
+        <tr><td>Ethereum</td><td>The most stake</td><td>Yes: rewards compound</td><td>Indefinitely</td></tr>
+        <tr class="us"><td>iuna</td><td>A public ticket lottery</td><td>No: one coin, one weight</td><td>About a day</td></tr>
+      </table>
     </section>
 
-    <section id="roadmap">
-      <div class="wrap">
-        <div class="section-head">
-          <span class="kicker">Roadmap</span>
-          <h2>Built in public</h2>
-        </div>
-        <ol class="roadmap" aria-label="iuna milestones">
-          <li class="done">
-            <span class="roadmap-dot" aria-hidden="true">✓</span>
-            <span class="roadmap-status">Done</span>
-            <div><h3>Protocol core</h3><p>Heartbeats, Ledger settlement, expenditure tickets, persistence and P2P validation.</p></div>
-          </li>
-          <li class="done">
-            <span class="roadmap-dot" aria-hidden="true">✓</span>
-            <span class="roadmap-status">Done</span>
-            <div><h3>Node and wallet</h3><p>Desktop node, browser wallet, ticket quotes and secure local controls.</p></div>
-          </li>
-          <li class="done">
-            <span class="roadmap-dot" aria-hidden="true">✓</span>
-            <span class="roadmap-status">Live</span>
-            <div><h3>Mainnet</h3><p>Proven by independent nodes across many environments, now running as iuna mainnet next to a separate testnet.</p></div>
-          </li>
-          <li class="now">
-            <span class="roadmap-dot" aria-hidden="true">4</span>
-            <span class="roadmap-status">Now</span>
-            <div><h3>Hardening</h3><p>Security review and stable operation under real use.</p></div>
-          </li>
-          <li>
-            <span class="roadmap-dot" aria-hidden="true">5</span>
-            <span class="roadmap-status">Next</span>
-            <div><h3>Trading</h3><p>Hash time-locked contracts (HTLCs) for trustless atomic swaps with other chains.</p></div>
-          </li>
+    <div class="join">
+      <section id="help">
+        <span class="label">Run a node</span>
+        <h2 class="title">Fairness needs witnesses.</h2>
+        <ol class="steps">
+          <li><b>Install</b>The <a href="/downloads/">desktop app</a> for macOS or Windows, the node for Linux, or <code>cargo run --release</code>.</li>
+          <li><b>Sync and stay online</b>Your node validates both chains from the first block. Allow TCP port <code>9444</code> if you can.</li>
+          <li><b>Take part</b>Buy a ticket from 0.01 IUNA, mine Heartbeats, or simply verify. Report what you see on <a href="https://discord.gg/wdk8cjkj2G" target="_blank" rel="noopener noreferrer">Discord</a> or <a href="https://github.com/iuna-labs/iuna/issues" target="_blank" rel="noopener noreferrer">GitHub</a>.</li>
         </ol>
-      </div>
-    </section>
+      </section>
+      <section id="roadmap">
+        <span class="label">Roadmap</span>
+        <h2 class="title">Built in public.</h2>
+        <ol class="road">
+          <li><span class="dot"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 6.3 5 8.6 9.4 3.6"></path></svg></span><span class="st">Done</span><b>Protocol core</b><p>Heartbeats, Ledger settlement, expenditure tickets, persistence and P2P validation.</p></li>
+          <li><span class="dot"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 6.3 5 8.6 9.4 3.6"></path></svg></span><span class="st">Done</span><b>Node and wallet</b><p>Desktop node, browser wallet, ticket quotes and secure local controls.</p></li>
+          <li><span class="dot"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 6.3 5 8.6 9.4 3.6"></path></svg></span><span class="st">Live</span><b>Mainnet</b><p>Proven by independent nodes across many environments, now running next to a separate testnet.</p></li>
+          <li class="now"><span class="dot"></span><span class="st">Now</span><b>Hardening</b><p>Security review and stable operation under real use.</p></li>
+          <li class="next"><span class="dot"></span><span class="st">Next</span><b>Trading</b><p>Hash time-locked contracts (HTLCs) for trustless atomic swaps with other chains.</p></li>
+        </ol>
+      </section>
+    </div>
 
     <section id="faq">
-      <div class="wrap">
-        <div class="section-head">
-          <span class="kicker">FAQ</span>
-          <h2>Before you start</h2>
-        </div>
-        <div class="faq">
-          <details>
-            <summary>Is this mainnet?</summary>
-            <p>Yes. The candidate chain carried forward unchanged and is now iuna mainnet. To try things out without real coins, switch your node to the testnet.</p>
-          </details>
-          <details>
-            <summary>Can I buy IUNA?</summary>
-            <p>This site does not sell IUNA. New coins come from taking part in the Ledger lottery: the winning lottery ticket settles the next Ledger block and receives its block reward.</p>
-            <p>The target supply is 42,076,801 IUNA, with the Ledger reward halving about every four years.</p>
-          </details>
-          <details>
-            <summary>How is this different from Proof of Work?</summary>
-            <p>In Proof of Work, whoever runs the most hashrate decides which blocks get made, and specialized hardware and cheap power make the biggest miners ever more efficient.</p>
-            <p>iuna still uses Proof of Work, but only for Heartbeats: they keep time, order activity and supply randomness. Who settles payments in the Ledger is decided by a lottery among mining tickets, not by hashrate. Ticket budgets are paid to Heartbeat miners, so ticket buyers pay for the work that secures the clock.</p>
-          </details>
-          <details>
-            <summary>How is this different from Proof of Stake?</summary>
-            <p>Staked coins stay yours and keep earning influence. A mining ticket's budget is spent: it is paid to Heartbeat miners, never refunded, and the weight it bought is gone after at most about a day. To keep influence, you have to keep paying for it.</p>
-          </details>
-          <details>
-            <summary>Do I need special hardware?</summary>
-            <p>No, and you do not need computing power to take part in mining. With IUNA you can buy a mining ticket instead: if it wins the lottery, your node signs the next Ledger block, settling its payments, and receives the block reward and fees. Keep your node online so it can sign when your ticket wins.</p>
-            <p>If you do want to search for Heartbeats, an ordinary computer can: they use SHA-256 and difficulty adjusts to the hashrate on the network. And even without mining, an online, validating node already helps.</p>
-          </details>
-          <details>
-            <summary>Is the code open?</summary>
-            <p>Yes. The node, desktop app, wallet and this website are open source under the Apache 2.0 license, on <a href="https://github.com/iuna-labs/iuna" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
-          </details>
-        </div>
-      </div>
-    </section>
-
-    <section id="join">
-      <div class="wrap">
-        <div class="closing">
-          <span class="kicker">A network is its participants</span>
-          <h2>Bring a node, a question, or a way to break it.</h2>
-          <p>Meet the people running iuna, share what you see, and help shape where the network goes next.</p>
-          <div class="actions">
-            <a class="button primary large" href="/downloads/">Download iuna</a>
-            <a class="button discord large" href="https://discord.gg/wdk8cjkj2G" target="_blank" rel="noopener noreferrer"><svg class="button-icon" aria-hidden="true" focusable="false"><use href="#discord-icon"></use></svg><span>Join Discord</span></a>
-          </div>
-        </div>
+      <span class="label">FAQ</span>
+      <h2 class="title">Before you start.</h2>
+      <div class="faq-list">
+        <details class="qa"><summary>Is this mainnet?</summary><p>Yes. The candidate chain carried forward unchanged and is now iuna mainnet. To try things out without real coins, switch your node to the testnet.</p></details>
+        <details class="qa"><summary>Can I buy IUNA here?</summary><p>No. This site sells nothing, and nobody was allocated coins up front. New IUNA comes only from the Ledger lottery: the winning ticket settles the next Ledger block and receives its reward. The target supply is 42,076,801 IUNA, with the reward halving about every four years.</p></details>
+        <details class="qa"><summary>Isn't this just Proof of Stake?</summary><p>Staked coins stay yours and keep earning influence. A ticket's budget is spent: it pays Heartbeat miners, is never refunded, and the weight is gone within about a day. To keep influence, you have to keep paying for it.</p></details>
+        <details class="qa"><summary>Do I need mining hardware?</summary><p>No. You take part in the Ledger lottery by buying a ticket, from 0.01 IUNA. If it wins, your node signs the next Ledger block and receives its reward and fees. Keep your node online so it can sign when your ticket wins.</p></details>
+        <details class="qa"><summary>Is the code open?</summary><p>Yes. The node, desktop app, wallet and this website are open source under the Apache 2.0 license, on <a href="https://github.com/iuna-labs/iuna" target="_blank" rel="noopener noreferrer">GitHub</a>.</p></details>
       </div>
     </section>
   </main>
 
-  <footer class="footer">
-    <div class="wrap footer-inner">
-      <span>iuna <span aria-hidden="true">·</span> an open cryptocurrency</span>
+  <footer class="site-footer">
+    <div class="wrap">
+      <span>iuna · the same rules for every wallet</span>
       <nav aria-label="Footer">
         <a href="https://stats.getiuna.org/">Stats</a>
         <a href="https://wallet.getiuna.org/">Wallet</a>
@@ -1083,17 +646,6 @@
       </nav>
     </div>
   </footer>
-
-  <aside class="live" data-state="loading" aria-label="Live network stats">
-    <div class="wrap">
-      <span class="live-title"><span class="pulse" aria-hidden="true"></span>Live network</span>
-      <div class="live-stat"><span><span class="short">Heartbeat</span><span class="full">Heartbeat height</span></span><strong data-live="heartbeat">–</strong></div>
-      <div class="live-stat"><span><span class="short">Ledger</span><span class="full">Ledger blocks</span></span><strong data-live="ledger">–</strong></div>
-      <div class="live-stat"><span><span class="short">Latest</span><span class="full">Last Heartbeat</span></span><strong data-live="tip">–</strong></div>
-      <div class="live-stat optional"><span>Miners, last 24h</span><strong data-live="miners">–</strong></div>
-      <div class="live-link"><a href="https://stats.getiuna.org/">Stats →</a></div>
-    </div>
-  </aside>
 
   <script>
     // How it works: grow both chains at the head. Every Heartbeat the chain steps back, a new block
@@ -1281,41 +833,10 @@
       if ("ResizeObserver" in window) new ResizeObserver(fit).observe(chains);
       else window.addEventListener("resize", fit);
     });
-
-    // Live network figures from the public stats endpoint. The strip keeps its dashes when the
-    // node cannot be reached; the rest of the page does not depend on it.
-    (function () {
-      var strip = document.querySelector(".live");
-      if (!strip || !window.fetch) return;
-      var node = /(^|\.)getiuna\.(org|com)$/.test(location.hostname) ? "https://stats.getiuna.org" : "http://127.0.0.1:18662";
-      var count = function (value) { return Number(value || 0).toLocaleString("en-US"); };
-      var age = function (seconds) {
-        var value = Math.max(0, Math.round(seconds));
-        if (value < 60) return value + "s ago";
-        if (value < 3600) return Math.floor(value / 60) + "m ago";
-        if (value < 86400) return Math.floor(value / 3600) + "h ago";
-        return Math.floor(value / 86400) + "d ago";
-      };
-      var set = function (key, text) { strip.querySelector('[data-live="' + key + '"]').textContent = text; };
-      var tipTimestamp = null;
-      var showAge = function () { if (tipTimestamp) set("tip", age(Date.now() / 1000 - tipTimestamp)); };
-      var load = function () {
-        fetch(node + "/api/public/stats?window=day", { cache: "no-store" })
-          .then(function (response) { if (!response.ok) throw new Error(response.status); return response.json(); })
-          .then(function (stats) {
-            set("heartbeat", count(stats.heartbeat_height));
-            set("ledger", count(stats.ledger_blocks));
-            set("miners", count(stats.mining && stats.mining.heartbeat_miner_count));
-            tipTimestamp = stats.tip_timestamp;
-            showAge();
-            strip.dataset.state = "live";
-          })
-          .catch(function () { if (strip.dataset.state !== "live") strip.dataset.state = "offline"; });
-      };
-      load();
-      setInterval(load, 60000);
-      setInterval(showAge, 5000);
-    })();
+    // Close the mobile menu after picking a section.
+    Array.prototype.forEach.call(document.querySelectorAll(".menu-panel a"), function (link) {
+      link.addEventListener("click", function () { link.closest("details").removeAttribute("open"); });
+    });
   </script>
 </body>
 </html>

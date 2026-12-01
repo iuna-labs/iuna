@@ -1,0 +1,50 @@
+/* Downloads page. Shared tokens, header and footer come from site.css. */
+
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.intro { padding: 72px 0 56px; max-width: 720px; }
+.intro h1 { font: 400 clamp(42px, 5.4vw, 64px)/1.08 var(--display); margin: 8px 0 20px; letter-spacing: -.01em; }
+.lede { font-size: 21px; color: var(--ink-2); margin: 0; }
+
+/* The release that matches the visitor's platform, filled in by iuna-downloads.js. */
+.pick { display: grid; grid-template-columns: 1fr auto; gap: 32px; align-items: center; margin-bottom: 16px; padding: 32px 36px; border: 1px solid var(--rule); border-radius: 14px; background: var(--card); }
+.pick[hidden] { display: none; }
+.pick h2 { font: 400 30px/1.15 var(--display); margin: 4px 0 6px; }
+.pick p { margin: 0; color: var(--ink-2); }
+.pick .meta { font-size: 16px; margin-top: 10px; }
+
+.wallet { display: grid; grid-template-columns: 1fr auto; gap: 32px; align-items: center; padding: 22px 36px; border: 1px solid var(--rule); border-radius: 14px; }
+.wallet h2 { font: 400 22px var(--display); margin: 0 0 2px; }
+.wallet p { color: var(--ink-2); margin: 0; font-size: 17px; }
+
+section { padding-top: 88px; }
+h2.title { font: 400 clamp(30px, 3.4vw, 40px)/1.12 var(--display); margin: 6px 0 0; }
+
+.files { width: 100%; border-collapse: collapse; margin-top: 32px; }
+.files th { text-align: left; font: italic 400 16px var(--serif); color: var(--ink-2); padding: 0 16px 12px 0; border-bottom: 1px solid var(--ink); }
+.files td { padding: 20px 16px 20px 0; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+.files td:first-child b { display: block; font: 400 21px var(--display); }
+.files td:first-child span { color: var(--ink-2); font-size: 16px; }
+.files td.size { color: var(--ink-2); font-size: 16px; white-space: nowrap; }
+.files td:last-child { text-align: right; padding-right: 0; }
+.files td.pending { color: var(--ink-2); font-style: italic; text-align: left; }
+.files tr.mine td:first-child b::after { content: "Your platform"; margin-left: 10px; font: italic 15px var(--serif); color: var(--green); vertical-align: 2px; }
+.verify { display: flex; gap: 24px; flex-wrap: wrap; margin: 18px 0 0; font-size: 16px; color: var(--ink-2); }
+
+.build { display: grid; grid-template-columns: 1fr 1.1fr; gap: 48px; align-items: start; margin-top: 88px; padding-top: 24px; border-top: 1px solid var(--ink); }
+.build h2 { font: 400 25px var(--display); margin: 0 0 8px; }
+.build p { color: var(--ink-2); margin: 0; }
+pre { margin: 0; overflow-x: auto; padding: 18px 20px; border-radius: 10px; background: var(--ink); color: #e8e2cc; }
+pre code { background: none; padding: 0; color: inherit; font-size: 15px; line-height: 1.8; }
+
+.note { margin-top: 56px; padding: 18px 22px; border-left: 3px solid var(--red); border-radius: 0 8px 8px 0; background: var(--card); font-size: 17px; color: var(--ink-2); }
+.note b { color: var(--ink); font-weight: 500; }
+
+@media (max-width: 880px) {
+  .intro { padding: 40px 0 40px; }
+  .pick, .wallet, .build { grid-template-columns: 1fr; }
+  .pick { padding: 26px; gap: 20px; }
+  .wallet { padding: 22px 26px; gap: 16px; }
+  .files th:nth-child(2), .files td.size { display: none; }
+  .files .btn { padding: 10px 16px; }
+}

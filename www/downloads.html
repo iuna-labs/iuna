@@ -3,17 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#0d0f10">
-  <meta name="description" content="Open the lightweight iuna mobile wallet or download the latest node and desktop app releases for Linux, macOS, and Windows.">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f5f1e8">
+  <meta name="description" content="Download the iuna node and desktop app for Linux, macOS and Windows, or open the web wallet.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://getiuna.org/downloads/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="manifest" href="/site.webmanifest">
+  <link rel="preload" href="/assets/fonts/young-serif-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/newsreader-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <meta property="og:title" content="Download iuna">
-  <meta property="og:description" content="Use the lightweight iuna mobile wallet or get the latest node and desktop app releases.">
+  <meta property="og:description" content="Get the iuna node and desktop app, or open the web wallet.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://getiuna.org/downloads/">
   <meta property="og:site_name" content="iuna">
@@ -25,89 +27,102 @@
   <meta property="og:image:alt" content="iuna — Help test a different kind of network">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Download iuna">
-  <meta name="twitter:description" content="Use the lightweight iuna mobile wallet or get the latest node and desktop app releases.">
+  <meta name="twitter:description" content="Get the iuna node and desktop app, or open the web wallet.">
   <meta name="twitter:image" content="https://getiuna.org/assets/og.png">
   <meta name="twitter:image:alt" content="iuna — Help test a different kind of network">
-  <title>iuna light wallet and node downloads</title>
-  <link rel="stylesheet" href="/assets/static-listing.css">
+  <title>Download iuna</title>
+  <link rel="stylesheet" href="/assets/site.css">
+  <link rel="stylesheet" href="/assets/downloads.css">
 </head>
 <body>
-  <div class="topbar">
+  <div class="site-header">
     <div class="wrap">
-      <a class="brand repo-link" href="/">
-        <span class="mark" aria-hidden="true"><svg viewBox="0 0 32 32" focusable="false"><circle cx="9.4" cy="7.6" r="2.8" fill="currentColor"></circle><path d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>
-        <span>iuna</span>
-      </a>
-      <nav aria-label="Page sections">
-        <a href="/">Home</a>
-        <a href="https://github.com/iuna-labs/iuna/blob/main/docs/protocol.md" target="_blank" rel="noopener noreferrer">Protocol</a>
-        <a href="https://github.com/iuna-labs/iuna" target="_blank" rel="noopener noreferrer">Source</a>
-        <a href="/downloads/">Downloads</a>
+      <a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="9.4" cy="7.6" r="2.8" fill="currentColor"></circle><path d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"></path></svg><span>iuna</span></a>
+      <nav class="nav" aria-label="Main">
+        <a class="nav-link" href="/">Home</a>
+        <a class="nav-link" href="https://stats.getiuna.org/">Stats</a>
+        <a class="nav-link" href="https://wallet.getiuna.org/">Wallet</a>
+        <a class="nav-link" href="https://github.com/iuna-labs/iuna/blob/main/docs/protocol.md" target="_blank" rel="noopener noreferrer">Protocol</a>
+        <a class="btn solid" href="/downloads/" aria-current="page">Download</a>
+        <details class="menu">
+          <summary aria-label="Open menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg></summary>
+          <div class="menu-panel">
+            <a href="/">Home</a>
+            <a href="https://stats.getiuna.org/">Stats</a>
+            <a href="https://wallet.getiuna.org/">Wallet</a>
+            <a href="https://github.com/iuna-labs/iuna/blob/main/docs/protocol.md" target="_blank" rel="noopener noreferrer">Protocol</a>
+          </div>
+        </details>
       </nav>
     </div>
   </div>
 
   <main class="wrap" data-downloads-version="${IUNA_VERSION}">
-    <section class="hero">
-      <h1>iuna Downloads</h1>
-      <p>Release artifacts for iuna <span data-download-version>${IUNA_VERSION}</span>.</p>
+    <div class="intro">
+      <span class="label">Release <span data-download-version>${IUNA_VERSION}</span></span>
+      <h1>Download iuna</h1>
+      <p class="lede">Run a node to validate both chains, buy mining tickets and sign Ledger blocks when one wins. Every node on another machine makes the network harder to capture.</p>
+    </div>
+
+    <div class="pick" data-download-pick hidden>
+      <div>
+        <span class="label">Recommended for you</span>
+        <h2 data-pick-title></h2>
+        <p data-pick-description></p>
+        <p class="meta" data-pick-meta></p>
+      </div>
+      <a class="btn solid" data-pick-link href="/downloads/">Download <span aria-hidden="true">↓</span></a>
+    </div>
+
+    <div class="wallet">
+      <div>
+        <h2>Just need a wallet?</h2>
+        <p>Send and receive IUNA from your phone or browser. Nothing to install, and your encrypted seed stays on your device.</p>
+      </div>
+      <a class="btn" href="https://wallet.getiuna.org/">Open the web wallet <span aria-hidden="true">↗</span></a>
+    </div>
+
+    <section>
+      <span class="label">All platforms</span>
+      <h2 class="title">Every release file</h2>
+      <table class="files">
+        <thead><tr><th>Platform</th><th>Size</th><th><span class="visually-hidden">Download</span></th></tr></thead>
+        <tbody data-download-rows>
+          <tr><td colspan="3" class="pending">Looking for release files…</td></tr>
+        </tbody>
+      </table>
+      <p class="verify">
+        <a href="/downloads/SHA256SUMS">SHA256 checksums</a>
+        <a href="https://github.com/iuna-labs/iuna/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Release changelog</a>
+      </p>
     </section>
 
-    <aside class="light-wallet-card" aria-labelledby="light-wallet-title">
-      <div class="light-wallet-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" focusable="false">
-          <rect x="7" y="2.5" width="10" height="19" rx="2.5"></rect>
-          <path d="M10 5.5h4M11 18.5h2"></path>
-        </svg>
-      </div>
-      <div class="light-wallet-copy">
-        <div class="light-wallet-tags">
-          <span class="tag">Light wallet</span>
-          <span class="wallet-platform">Mobile ready</span>
-        </div>
-        <h2 id="light-wallet-title">Just need a wallet?</h2>
-        <p>Send and receive IUNA from your phone or browser. No download and no node required—your encrypted seed stays on your device.</p>
-      </div>
-      <a class="button light-wallet-button" href="https://wallet.getiuna.org/">
-        Open light wallet
-        <span aria-hidden="true">↗</span>
-      </a>
-    </aside>
-
-    <div class="download-heading">
+    <section class="build">
       <div>
-        <h2>Run iuna</h2>
-        <p class="muted">Download the node and desktop software for your platform.</p>
+        <span class="label">From source</span>
+        <h2>Build it yourself</h2>
+        <p>Clone the repository and run a release build. You need a Rust toolchain.</p>
       </div>
-    </div>
-
-    <div class="grid download-grid" data-download-cards>
-      <article class="card">
-        <span class="tag pending">Checking</span>
-        <h2>Downloads</h2>
-        <p class="muted">Looking for release artifacts.</p>
-      </article>
-    </div>
-
-    <p class="checksum-link">
-      <a href="/downloads/SHA256SUMS">SHA256 checksums</a>
-      <span aria-hidden="true">·</span>
-      <a href="https://github.com/iuna-labs/iuna/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Release changelog</a>
-    </p>
-
-    <aside class="safety-note">
-      <strong>Public peer safety:</strong> expose only the P2P listener on TCP port <code>9444</code>; keep the management UI local or behind strict access control.
-    </aside>
-
-    <section class="source-build">
-      <h2>Build from source</h2>
-      <p class="muted">Clone the repository and run a local release build.</p>
       <pre><code>git clone https://github.com/iuna-labs/iuna.git
 cd iuna
 cargo run --release</code></pre>
     </section>
 
+    <aside class="note"><b>Running a public node?</b> Expose only the P2P listener on TCP port <code>9444</code>. Keep the management UI local, or behind strict access control.</aside>
   </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span>iuna · the same rules for every wallet</span>
+      <nav aria-label="Footer">
+        <a href="https://stats.getiuna.org/">Stats</a>
+        <a href="https://wallet.getiuna.org/">Wallet</a>
+        <a href="https://github.com/iuna-labs/iuna/blob/main/docs/protocol.md" target="_blank" rel="noopener noreferrer">Protocol</a>
+        <a href="https://github.com/iuna-labs/iuna" target="_blank" rel="noopener noreferrer">Source</a>
+        <a href="https://discord.gg/wdk8cjkj2G" target="_blank" rel="noopener noreferrer">Discord</a>
+      </nav>
+    </div>
+  </footer>
   <script src="/assets/iuna-downloads.js"></script>
 </body>
 </html>
