@@ -99,11 +99,31 @@
     h2.title { font: 400 clamp(32px, 3.8vw, 46px)/1.12 var(--display); margin: 8px 0 20px; max-width: 18em; }
     .sub { color: var(--ink-2); max-width: 36em; margin: 0 0 56px; font-size: 20px; }
 
-    /* Why it's fair */
-    .rules { display: grid; grid-template-columns: 1fr 1fr; gap: 56px 80px; }
-    .rule h3 { font: 400 25px/1.25 var(--display); margin: 0 0 8px; }
-    .rule h3 span { font: italic 20px var(--serif); color: var(--red); margin-right: 10px; }
-    .rule p { margin: 0; color: var(--ink-2); }
+    /* Why it's fair: one draw, step by step, next to the three rules of the lottery. */
+    .lottery { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 64px; align-items: center; }
+    /* A lottery ticket: notched edges, a perforated stub, and the rules printed on it. */
+    .ticket-art { margin: 0; display: flex; filter: drop-shadow(0 10px 18px rgba(29, 27, 23, .12)); transform: rotate(-2deg); color: var(--ink); }
+    .ticket-main, .ticket-stub { background: var(--card); border: 1px solid var(--rule);
+      -webkit-mask: radial-gradient(circle 12px at var(--nx) 0, transparent 98%, #000) top / 100% 51% no-repeat, radial-gradient(circle 12px at var(--nx) 100%, transparent 98%, #000) bottom / 100% 51% no-repeat;
+      mask: radial-gradient(circle 12px at var(--nx) 0, transparent 98%, #000) top / 100% 51% no-repeat, radial-gradient(circle 12px at var(--nx) 100%, transparent 98%, #000) bottom / 100% 51% no-repeat; }
+    .ticket-main { --nx: 100%; flex: 1; min-width: 0; padding: 24px 26px 22px; border-right: 0; border-radius: 12px 0 0 12px; }
+    .ticket-stub { --nx: 0; flex: 0 0 92px; border-left: 2px dashed var(--rule); border-radius: 0 12px 12px 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 22px 0; }
+    .ticket-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--rule); }
+    .ticket-top b { font: 400 15px var(--serif); letter-spacing: .14em; text-transform: uppercase; color: var(--red); }
+    .ticket-top span { font: 14px var(--mono); color: var(--ink-2); }
+    .ticket-title { font: 400 40px/1.1 var(--display); margin: 22px 0 6px; }
+    .ticket-title em { font-family: var(--serif); color: var(--red); }
+    .ticket-price { font: 400 22px var(--display); color: var(--red); }
+    .ticket-valid { margin-top: 18px; padding-top: 12px; border-top: 1px dotted var(--rule); font: italic 17px var(--serif); color: var(--ink-2); }
+    .ticket-stub small { writing-mode: vertical-rl; transform: rotate(180deg); font: 400 15px var(--serif); letter-spacing: .14em; text-transform: uppercase; color: var(--ink-2); }
+    .ticket-stub strong { writing-mode: vertical-rl; transform: rotate(180deg); font: 400 22px var(--display); color: var(--red); }
+    .ticket-stub svg { width: 34px; height: 34px; color: var(--red); }
+    .facts { display: grid; gap: 40px; margin: 0; padding: 0; list-style: none; }
+    .fact { display: grid; grid-template-columns: 52px 1fr; gap: 20px; align-items: start; }
+    .fact-icon { width: 52px; height: 52px; border-radius: 50%; background: var(--paper-2); color: var(--red); display: grid; place-items: center; }
+    .fact-icon svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .fact h3 { font: 400 25px/1.25 var(--display); margin: 0 0 6px; }
+    .fact p { margin: 0; color: var(--ink-2); }
 
     /* How it works: the two-chain scene sits on a dark plate. */
     .plate { position: relative; overflow: hidden; padding: 28px 24px 18px 0; border-radius: 14px; color: var(--plate-muted);
@@ -444,7 +464,8 @@
     details.qa p { color: var(--ink-2); margin: 10px 0 0; }
 
     @media (max-width: 880px) {
-      .hero, .rules, .join { grid-template-columns: 1fr; }
+      .hero, .lottery, .join { grid-template-columns: 1fr; }
+      .lottery { gap: 56px; }
       .hero { gap: 56px; padding: 40px 0 96px; }
       .join { gap: 0; }
       section { padding-top: 88px; }
@@ -458,6 +479,12 @@
       .odds { padding: 22px 18px 18px; }
       .minis { gap: 10px; }
       .mini-head { font-size: 14px; }
+      .ticket-art { transform: none; }
+      .ticket-main { padding: 20px 18px 18px; }
+      .ticket-stub { flex-basis: 64px; }
+      .ticket-title { font-size: 28px; }
+      .fact { grid-template-columns: 44px 1fr; gap: 14px; }
+      .fact-icon { width: 44px; height: 44px; }
       .compare { font-size: 16px; }
       .compare td:first-child { font-size: 18px; }
     }
@@ -501,7 +528,7 @@
       <div>
         <span class="label">Mainnet · live</span>
         <h1>Decentralization through <em>fair</em> mining.</h1>
-        <p class="lede">When bigger miners get more out of every coin, wealth snowballs into control and networks end up in a few hands. In iuna, mining weight grows exactly in step with what you spend: twice the money, twice the say, never more. And it runs out within a day, so nobody grows into owning the network.</p>
+        <p class="lede">When bigger miners get more out of every dollar, wealth snowballs into control and networks end up in fewer and fewer hands. In iuna, mining weight grows exactly in step with what you spend. Twice the money? Twice the say, never more. And it runs out within a day, so nobody grows into owning the network.</p>
         <div class="actions">
           <a class="btn solid" href="/downloads/">Download iuna</a>
           <a class="btn" href="https://discord.gg/wdk8cjkj2G" target="_blank" rel="noopener noreferrer">Join Discord</a>
@@ -550,13 +577,26 @@
 
     <section id="why">
       <span class="label">Why it's fair</span>
-      <h2 class="title">Four rules, checked by every node.</h2>
-      <p class="sub">No one can bend them in their own favour, because every node verifies every block against them.</p>
-      <div class="rules">
-        <div class="rule"><h3><span>i</span>Same price for everyone.</h3><p>A ticket's weight is exactly its budget. No bulk rate and no bonus for size: ten times the budget buys ten times the weight, never eleven.</p></div>
-        <div class="rule"><h3><span>ii</span>Owning gives no say.</h3><p>Coins sitting in a wallet carry no weight and earn none. Only what you spend on a ticket counts, however much you already hold.</p></div>
-        <div class="rule"><h3><span>iii</span>Influence expires.</h3><p>A ticket lives at most 1,440 Heartbeats, about a day. Its budget goes to Heartbeat miners and is never refunded, so a lasting say means paying again and again.</p></div>
-        <div class="rule"><h3><span>iv</span>Nobody started ahead.</h3><p>No premine, no founder share, no sale. The single genesis coin went to a key whose secret is public, and every other coin came from the lottery.</p></div>
+      <h2 class="title">It's a lottery. That's all.</h2>
+      <p class="sub">You buy tickets, and every Heartbeat there's a draw. Every node checks the result, so nobody can tilt it.</p>
+      <div class="lottery">
+        <figure class="ticket-art" role="img" aria-label="A single-use iuna lottery ticket for 20 IUNA, valid for one day.">
+          <div class="ticket-main">
+            <div class="ticket-top"><b>iuna lottery</b><span>Nº 004 217</span></div>
+            <div class="ticket-title">One <em>ticket</em></div>
+            <div class="ticket-price">20 IUNA</div>
+            <div class="ticket-valid">Valid for 1 day</div>
+          </div>
+          <div class="ticket-stub" aria-hidden="true">
+            <svg viewBox="0 0 32 32"><circle cx="9.4" cy="7.6" r="2.8" fill="currentColor"></circle><path d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+            <strong>Single use</strong>
+          </div>
+        </figure>
+        <ol class="facts">
+          <li class="fact"><span class="fact-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2 12h4l2.5-6 4 13 3-9 1.5 2H22"/></svg></span><div><h3>A draw every Heartbeat.</h3><p>About once a minute there's roughly a 1 in 10 chance that a ticket wins. That's one Ledger block every ten minutes or so, and its winner earns the reward.</p></div></li>
+          <li class="fact"><span class="fact-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v18M7 21h10M4 7h16M4 7l-2.5 6a3 3 0 0 0 5 0L4 7m16 0-2.5 6a3 3 0 0 0 5 0L20 7"/></svg></span><div><h3>Your odds are your share.</h3><p>Your chance is your share of the tickets in the draw. Twice the spend, twice the chance, for everyone. Coins that just sit in a wallet count for nothing.</p></div></li>
+          <li class="fact"><span class="fact-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"/></svg></span><div><h3>Tickets are single-use.</h3><p>A ticket joins the draws for at most a day, then it's gone. What you paid goes to the Heartbeat miners and never comes back. Staying in means buying again, so nobody holds on to power.</p></div></li>
+        </ol>
       </div>
     </section>
 
