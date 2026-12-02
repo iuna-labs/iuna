@@ -1191,8 +1191,8 @@ mod tests {
 
     use super::*;
     use crate::consensus::{
-        GENESIS_MINER, GENESIS_REWARD, HEARTBEAT_TARGET_INTERVAL_SECS, INITIAL_LEDGER_SUBSIDY,
-        Input, Output, TicketInput, chain_params, minimum_ticket_budget,
+        Amount, GENESIS_MINER, GENESIS_REWARD, HEARTBEAT_TARGET_INTERVAL_SECS,
+        INITIAL_LEDGER_SUBSIDY, Input, Output, TicketInput, chain_params, minimum_ticket_budget,
     };
 
     const GENESIS_SECRET: [u8; 32] = [
@@ -1792,15 +1792,15 @@ mod tests {
         assert_eq!(selected, vec![high_id]);
     }
 
-    /// A signed candidate and a pending ticket that spend the same output are each valid against
-    /// the tip, but not together. The template must leave the ticket out so mining continues.
-    fn mine_past_a_ticket_conflicting_with_the_candidate(ticket_first: bool) {
-        use crate::consensus::subsidy;
+    const CANDIDATE_SECRET: [u8; 32] = [27; 32];
 
+    /// A node whose tip lets a ticket signed by `CANDIDATE_SECRET` include a signed candidate
+    /// next, with no deadline fallback due. Returns that winner and the tip timestamp.
+    fn node_with_pre_deadline_winner() -> (Node<MemoryRepository>, Winner, u64) {
         let mut node = Node::open(MemoryRepository::default()).unwrap();
         let genesis_key = SigningKey::from_bytes(&GENESIS_SECRET);
         let genesis_address = address_from_public_key(&GENESIS_MINER);
-        let candidate_key = SigningKey::from_bytes(&[27; 32]);
+        let candidate_key = SigningKey::from_bytes(&CANDIDATE_SECRET);
         let genesis_point = node.chain().tip().utxos.keys().next().unwrap().clone();
 
         let duration = 200;
@@ -1844,35 +1844,43 @@ mod tests {
                 break winner;
             }
         };
-        let tip = node.chain().tip().clone();
-        let (spent, spent_output) = tip
-            .utxos
+        (node, winner, timestamp)
+    }
+
+    /// The genesis key's largest output at `tip`.
+    fn largest_genesis_output(tip: &ConsensusState) -> (OutPoint, Output) {
+        let genesis_address = address_from_public_key(&GENESIS_MINER);
+        tip.utxos
             .iter()
             .filter(|(_, output)| output.owner == genesis_address)
             .max_by_key(|(_, output)| output.value)
             .map(|(point, output)| (point.clone(), output.clone()))
-            .unwrap();
+            .unwrap()
+    }
 
+    /// Spends `spent` to `owner`, paying `fee`.
+    fn genesis_payment(spent: &(OutPoint, Output), owner: Address, fee: Amount) -> Transaction {
         let mut transaction = Transaction {
             version: PROTOCOL_VERSION,
             inputs: vec![Input {
-                previous_output: spent.clone(),
+                previous_output: spent.0.clone(),
                 public_key: GENESIS_MINER,
                 signature: Vec::new(),
             }],
             outputs: vec![Output {
-                owner: [41; 32],
-                value: spent_output.value - 5_000,
+                owner,
+                value: spent.1.value - fee,
             }],
         };
-        transaction.inputs[0].signature = genesis_key
-            .sign(
-                &transaction
-                    .signing_digest(0, &[spent_output.value])
-                    .unwrap(),
-            )
+        transaction.inputs[0].signature = SigningKey::from_bytes(&GENESIS_SECRET)
+            .sign(&transaction.signing_digest(0, &[spent.1.value]).unwrap())
             .to_bytes()
             .to_vec();
+        transaction
+    }
+
+    fn signed_candidate(winner: &Winner, transactions: Vec<Transaction>) -> Sidecar {
+        let ids = transactions.iter().map(Transaction::id).collect::<Vec<_>>();
         let mut candidate = Sidecar {
             header: CandidateHeader {
                 version: PROTOCOL_VERSION,
@@ -1882,15 +1890,68 @@ mod tests {
                 ticket_id: winner.ticket_id,
                 slot: winner.slot,
                 lottery_output: winner.output,
-                transactions_root: merkle_root(&[transaction.id()]),
+                transactions_root: merkle_root(&ids),
                 signature: Vec::new(),
             },
-            transactions: vec![transaction],
+            transactions,
         };
-        candidate.header.signature = candidate_key
+        candidate.header.signature = SigningKey::from_bytes(&CANDIDATE_SECRET)
             .sign(&candidate.header.signing_digest())
             .to_bytes()
             .to_vec();
+        candidate
+    }
+
+    #[test]
+    fn a_full_candidate_pool_refuses_new_slots_but_still_takes_better_candidates() {
+        let (mut node, winner, _) = node_with_pre_deadline_winner();
+        let spent = largest_genesis_output(node.chain().tip());
+        let first = signed_candidate(&winner, vec![genesis_payment(&spent, [1; 32], 5_000)]);
+        // Stand-ins for the candidates of other winning slots fill the pool.
+        let stand_in = |index: u64| {
+            let mut other = first.clone();
+            other.header.slot = winner.slot + 1 + index;
+            let key = (
+                other.header.ticket_id,
+                other.header.slot,
+                other.header.parent_anchor,
+            );
+            (key, other)
+        };
+        node.pending_candidates
+            .extend((0..MAX_PENDING_CANDIDATES as u64).map(stand_in));
+
+        let error = node.submit_candidate(first.clone()).unwrap_err();
+        assert_eq!(format!("{error}"), "signed Ledger candidate pool is full");
+
+        // With room for it, the slot's candidate can later be replaced by a better one even
+        // though the pool is full again.
+        let (key, _) = stand_in(0);
+        node.pending_candidates.remove(&key);
+        assert!(node.submit_candidate(first).unwrap());
+        assert_eq!(node.pending_candidates.len(), MAX_PENDING_CANDIDATES);
+        let better = signed_candidate(&winner, vec![genesis_payment(&spent, [2; 32], 6_000)]);
+        assert!(node.submit_candidate(better.clone()).unwrap());
+        assert_eq!(node.pending_candidates.len(), MAX_PENDING_CANDIDATES);
+        let kept = node
+            .pending_candidates
+            .get(&(winner.ticket_id, winner.slot, winner.parent_anchor))
+            .unwrap();
+        assert_eq!(kept.header.hash(), better.header.hash());
+    }
+
+    /// A signed candidate and a pending ticket that spend the same output are each valid against
+    /// the tip, but not together. The template must leave the ticket out so mining continues.
+    fn mine_past_a_ticket_conflicting_with_the_candidate(ticket_first: bool) {
+        use crate::consensus::subsidy;
+
+        let (mut node, winner, mut timestamp) = node_with_pre_deadline_winner();
+        let genesis_key = SigningKey::from_bytes(&GENESIS_SECRET);
+        let genesis_address = address_from_public_key(&GENESIS_MINER);
+        let tip = node.chain().tip().clone();
+        let spent = largest_genesis_output(&tip);
+        let candidate = signed_candidate(&winner, vec![genesis_payment(&spent, [41; 32], 5_000)]);
+        let (spent, spent_output) = spent;
 
         let ticket_budget =
             minimum_ticket_budget(1, subsidy(tip.ledger_blocks, tip.minted).unwrap()).unwrap();
@@ -1936,6 +1997,60 @@ mod tests {
         );
         assert!(block.tickets.is_empty());
         assert_eq!(node.chain().tip().height, tip.height + 1);
+    }
+
+    #[test]
+    fn one_candidate_per_winning_slot_keeps_the_highest_fee_then_the_lowest_hash() {
+        let (mut node, winner, timestamp) = node_with_pre_deadline_winner();
+        let spent = largest_genesis_output(node.chain().tip());
+        let candidate = |owner: u8, fee: Amount| {
+            signed_candidate(&winner, vec![genesis_payment(&spent, [owner; 32], fee)])
+        };
+        let kept = |node: &Node<MemoryRepository>| {
+            assert_eq!(node.pending_candidates.len(), 1);
+            node.pending_candidates
+                .values()
+                .next()
+                .unwrap()
+                .header
+                .hash()
+        };
+
+        let low = candidate(1, 5_000);
+        let high = candidate(2, 6_000);
+        assert!(node.submit_candidate(low.clone()).unwrap());
+        assert!(node.submit_candidate(high.clone()).unwrap());
+        assert_eq!(kept(&node), high.header.hash());
+        assert!(!node.submit_candidate(low).unwrap());
+        assert!(!node.submit_candidate(high.clone()).unwrap());
+        assert_eq!(kept(&node), high.header.hash());
+
+        // At equal fees the lower candidate hash wins, whichever arrives first.
+        let (lower, higher) = {
+            let (left, right) = (candidate(3, 7_000), candidate(4, 7_000));
+            if left.header.hash() < right.header.hash() {
+                (left, right)
+            } else {
+                (right, left)
+            }
+        };
+        for (first, second) in [(&lower, &higher), (&higher, &lower)] {
+            let (mut fresh, fresh_winner, _) = node_with_pre_deadline_winner();
+            assert_eq!(fresh_winner, winner);
+            assert!(fresh.submit_candidate(first.clone()).unwrap());
+            assert_eq!(
+                fresh.submit_candidate(second.clone()).unwrap(),
+                *second == lower
+            );
+            assert_eq!(kept(&fresh), lower.header.hash());
+        }
+
+        // The kept candidate is the one a template carries.
+        assert!(node.submit_candidate(lower.clone()).unwrap());
+        let block = node
+            .mine_next(timestamp + HEARTBEAT_TARGET_INTERVAL_SECS, GENESIS_MINER)
+            .unwrap();
+        assert_eq!(block.header.candidate_hash, Some(lower.header.hash()));
     }
 
     #[test]
