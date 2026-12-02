@@ -4445,7 +4445,7 @@ mod tests {
                 .collect(),
             budget,
             duration,
-            mining_public_key: [9; 32],
+            mining_public_key: GENESIS_MINER,
             lottery_seed: [seed; 32],
             change: change.map(|value| Output {
                 owner: address_from_public_key(&GENESIS_MINER),
@@ -4941,6 +4941,259 @@ mod tests {
             },
             transactions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_ticket_is_active_for_exactly_its_slots_and_pays_out_its_whole_budget() {
+        let (included, duration, budget) = (100, 3, 1_000_003);
+        let tracked = ticket(budget, duration, included);
+        // Active in heartbeats H + 6 through H + K + 5, with slot T - (H + 6).
+        assert_eq!(tracked.slot_at(included), None);
+        assert_eq!(tracked.slot_at(included + 5), None);
+        assert_eq!(tracked.slot_at(included + 6), Some(0));
+        assert_eq!(tracked.slot_at(included + duration + 5), Some(duration - 1));
+        assert_eq!(tracked.slot_at(included + duration + 6), None);
+        let active = (0..included + 50)
+            .filter(|&height| tracked.weight_at(height).is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            active,
+            (included + 6..=included + duration + 5).collect::<Vec<_>>()
+        );
+        let weight: Amount = active
+            .iter()
+            .map(|&height| tracked.weight_at(height).unwrap())
+            .sum();
+        assert_eq!(weight, budget);
+
+        // Tracked and paid from H through H + K + 8, then removed with nothing left.
+        let (_, mut state) = pinned_genesis().unwrap();
+        state.tickets = BTreeMap::from([(tracked.id, tracked.clone())]);
+        let mut paid = 0;
+        for height in included..=included + duration + 8 {
+            assert!(state.tickets.contains_key(&tracked.id), "height {height}");
+            let mut payouts = PayoutBreakdown::default();
+            apply_lifecycle_payouts(&mut state, height, &mut payouts).unwrap();
+            assert!(payouts.expenditure > 0, "height {height}");
+            paid += payouts.expenditure;
+        }
+        assert!(state.tickets.is_empty());
+        assert_eq!(paid, budget);
+    }
+
+    #[test]
+    fn winners_stay_includable_for_three_heartbeats_under_the_same_anchor() {
+        let (state, header, winner, younger) = deadline_winner_fixture();
+        let block_at = |height: u64, sidecar: Option<Sidecar>| HeartbeatBlock {
+            header: HeartbeatHeader {
+                height,
+                candidate_hash: sidecar.as_ref().map(|sidecar| sidecar.header.hash()),
+                ..header.clone()
+            },
+            tickets: Vec::new(),
+            sidecar,
+        };
+
+        // Lottery heartbeats 7 and 8: at height 10 both are open and 7 is at its deadline.
+        let at_ten = inclusion_winners(&state, 10).unwrap();
+        assert_eq!(at_ten.required.as_ref(), Some(&winner));
+        assert_eq!(at_ten.available, [winner.clone(), younger.clone()]);
+
+        // One block later heartbeat 7 is past T + 3, and 8 is the one at its deadline.
+        let mut later = state.clone();
+        later.height = 10;
+        let at_eleven = inclusion_winners(&later, 11).unwrap();
+        assert_eq!(at_eleven.required.as_ref(), Some(&younger));
+        assert_eq!(at_eleven.available, std::slice::from_ref(&younger));
+        assert_eq!(
+            validate_sidecar_selection(&later, &block_at(11, Some(fallback_sidecar(&winner)))),
+            Err(ConsensusError::Invalid(
+                "candidate does not reference an eligible winner"
+            ))
+        );
+
+        // A Ledger block moves the anchor, so no earlier winner can be included any more.
+        let mut moved = state.clone();
+        moved.ledger_parent_anchor = [99; 32];
+        let after_move = inclusion_winners(&moved, 10).unwrap();
+        assert_eq!(after_move.required, None);
+        assert!(after_move.available.is_empty());
+        assert_eq!(
+            validate_sidecar_selection(&moved, &block_at(10, None)),
+            Ok(None)
+        );
+
+        // Before its deadline a winner needs a signed, non-empty candidate.
+        let mut early = state.clone();
+        early.heartbeats.retain(|heartbeat| heartbeat.height == 8);
+        let before_deadline = inclusion_winners(&early, 10).unwrap();
+        assert_eq!(before_deadline.required, None);
+        assert_eq!(before_deadline.available, std::slice::from_ref(&younger));
+        assert_eq!(
+            validate_sidecar_selection(&early, &block_at(10, None)),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_sidecar_selection(&early, &block_at(10, Some(fallback_sidecar(&younger)))),
+            Err(ConsensusError::Invalid(
+                "pre-deadline candidate must contain transactions"
+            ))
+        );
+
+        // The pool refuses signed candidates while a deadline fallback is due.
+        let key = SigningKey::from_bytes(&GENESIS_SECRET);
+        let mut signed_state = state.clone();
+        for tracked in signed_state.tickets.values_mut() {
+            tracked.mining_public_key = GENESIS_MINER;
+        }
+        let mut signed = fallback_sidecar(&younger);
+        assert_eq!(
+            validate_pending_candidate(&signed_state, &signed),
+            Err(ConsensusError::Invalid(
+                "signed Ledger candidate must contain transactions"
+            ))
+        );
+        let coin = OutPoint {
+            transaction_id: [1; 32],
+            output_index: 0,
+        };
+        signed.transactions = vec![signed_payment(&[(coin, 1_000)], &[900])];
+        signed.header.signature = key
+            .sign(&signed.header.signing_digest())
+            .to_bytes()
+            .to_vec();
+        assert_eq!(
+            validate_pending_candidate(&signed_state, &signed),
+            Err(ConsensusError::Invalid(
+                "deadline accepts only the canonical empty fallback"
+            ))
+        );
+    }
+
+    /// Mines the next block, carrying the mandatory deadline fallback whenever one is due.
+    fn mine_next(
+        parent: &ConsensusState,
+        miner: u8,
+        tickets: Vec<TicketTransaction>,
+    ) -> (HeartbeatBlock, ConsensusState) {
+        let required = inclusion_winners(parent, parent.height + 1)
+            .unwrap()
+            .required;
+        mine_child(
+            parent,
+            parent.tip_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+            [miner; 32],
+            tickets,
+            required.as_ref().map(fallback_sidecar),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_reorg_across_a_ledger_block_restores_the_heavier_branch_exactly() {
+        let (_, genesis) = pinned_genesis().unwrap();
+        let duration = 100;
+        let budget = minimum_ticket_budget(duration, INITIAL_LEDGER_SUBSIDY).unwrap();
+        let genesis_coin = genesis.utxos.keys().next().unwrap().clone();
+        let first_ticket = signed_ticket(
+            &[(genesis_coin, GENESIS_REWARD)],
+            budget,
+            duration,
+            Some(GENESIS_REWARD - budget - 1),
+            1,
+        );
+
+        // Branch A: the ticket, then empty blocks until its first deadline fallback.
+        let mut a_blocks = Vec::new();
+        let mut a_states = vec![genesis.clone()];
+        let mut tickets = vec![first_ticket];
+        let spending_ticket = loop {
+            let parent = a_states.last().unwrap();
+            let height = parent.height + 1;
+            let required = inclusion_winners(parent, height).unwrap().required;
+            let mut block_tickets = std::mem::take(&mut tickets);
+            if let Some(winner) = &required {
+                // A ticket in the Ledger block's own Heartbeat spends the new subsidy output.
+                let sidecar = fallback_sidecar(winner);
+                let reward = subsidy(parent.ledger_blocks, parent.minted).unwrap();
+                let settlement = ledger_settlement_id(
+                    parent.tip,
+                    height,
+                    sidecar.header.hash(),
+                    winner.ticket_id,
+                    [1; 32],
+                    &PayoutBreakdown {
+                        subsidy: reward,
+                        ..PayoutBreakdown::default()
+                    },
+                );
+                let subsidy_output = OutPoint {
+                    transaction_id: settlement,
+                    output_index: 0,
+                };
+                let spending = signed_ticket(
+                    &[(subsidy_output.clone(), reward)],
+                    budget,
+                    duration,
+                    Some(reward - budget - 1),
+                    2,
+                );
+                let spending_id = spending.id();
+                block_tickets.push(spending);
+                let (block, state) = mine_next(parent, 1, block_tickets);
+                assert_eq!(state.ledger_blocks, 1);
+                assert_eq!(state.tickets.len(), 2);
+                assert!(!state.utxos.contains_key(&subsidy_output));
+                a_blocks.push(block);
+                a_states.push(state);
+                break spending_id;
+            }
+            let (block, state) = mine_next(parent, 1, block_tickets);
+            a_blocks.push(block);
+            a_states.push(state);
+            assert!(a_states.len() < 200, "the ticket never reached a deadline");
+        };
+        let ledger_height = a_states.last().unwrap().height;
+        // Two more blocks on A, so the switch has to undo more than the Ledger block.
+        for _ in 0..2 {
+            let (block, state) = mine_next(a_states.last().unwrap(), 1, Vec::new());
+            a_blocks.push(block);
+            a_states.push(state);
+        }
+
+        // Branch B forks before the lottery heartbeat behind that Ledger block, one block longer.
+        let fork = (ledger_height - WINNER_WINDOW - 1) as usize;
+        let mut b_blocks = Vec::new();
+        let mut b_tip = a_states[fork].clone();
+        while b_tip.height <= a_states.last().unwrap().height {
+            let (block, state) = mine_next(&b_tip, 2, Vec::new());
+            b_blocks.push(block);
+            b_tip = state;
+        }
+
+        let mut chain = Chain::from_genesis().unwrap().with_state_retention(2, 4);
+        for block in a_blocks.iter().chain(&b_blocks[..b_blocks.len() - 1]) {
+            let now = block.header.timestamp;
+            chain.submit(block.clone(), now).unwrap();
+        }
+        assert_eq!(chain.tip(), a_states.last().unwrap());
+        let last = b_blocks.last().unwrap().clone();
+        let now = last.header.timestamp;
+        chain.submit(last, now).unwrap();
+        assert_eq!(chain.tip(), &b_tip);
+        assert_ne!(
+            chain.tip().ledger_parent_anchor,
+            a_states.last().unwrap().ledger_parent_anchor
+        );
+        // The ticket bought with branch A's subsidy is gone with it.
+        assert!(
+            a_states
+                .last()
+                .unwrap()
+                .tickets
+                .contains_key(&spending_ticket)
+        );
+        assert!(!chain.tip().tickets.contains_key(&spending_ticket));
     }
 
     #[test]
