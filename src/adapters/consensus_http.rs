@@ -3659,6 +3659,86 @@ mod tests {
         assert_eq!(response.status(), StatusCode::LOCKED);
     }
 
+    #[test]
+    fn token_hashes_match_only_when_every_byte_does() {
+        let hash = [7; 32];
+        assert!(constant_time_eq(&hash, &hash));
+        for index in 0..32 {
+            for bit in 0..8 {
+                let mut other = hash;
+                other[index] ^= 1 << bit;
+                assert!(!constant_time_eq(&hash, &other), "byte {index}, bit {bit}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_management_route_refuses_a_wrong_or_malformed_token() {
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        const ROUTES: [&str; 9] = [
+            "/api/wallet",
+            "/api/wallet/addresses",
+            "/api/ledger-transactions",
+            "/api/mining-tickets",
+            "/api/hash-mining",
+            "/api/ledger-mining",
+            "/api/peers",
+            "/api/settings/p2p",
+            "/api/hash-mining/heartbeat",
+        ];
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = management_state(&directory, Arc::new(Wallet::from_seed([42; 32])), TOKEN);
+        // A same-origin loopback request does not stand in for the token once one is set.
+        state.trusted_management = true;
+        let body = serde_json::json!({ "enabled": false, "workers": 2 }).to_string();
+        let mut last_byte_changed = TOKEN.to_owned();
+        last_byte_changed.replace_range(31.., "e");
+        let authorizations = [
+            format!("Bearer {last_byte_changed}"),
+            format!("Bearer {TOKEN}x"),
+            format!("Bearer {}", &TOKEN[..31]),
+            format!("bearer {TOKEN}"),
+            format!("Basic {TOKEN}"),
+            format!("Bearer  {TOKEN}"),
+            TOKEN.to_owned(),
+        ];
+        for route in ROUTES {
+            for authorization in &authorizations {
+                let request = Request::post(route)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::HOST, "127.0.0.1:8080")
+                    .header(header::ORIGIN, "http://127.0.0.1:8080")
+                    .header(header::AUTHORIZATION, authorization)
+                    .body(Body::from(body.clone()))
+                    .unwrap();
+                let response = router(state.clone()).oneshot(request).await.unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{route} with {authorization:?}"
+                );
+            }
+            let response = router(state.clone())
+                .oneshot(local_json_request(route, body.clone()))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{route} without a token"
+            );
+        }
+        assert_eq!(state.heartbeat_mining_workers.load(Ordering::Relaxed), 1);
+
+        // The same request with the right token reaches the handler.
+        let response = router(state.clone())
+            .oneshot(json_request("/api/hash-mining", body, Some(TOKEN)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(state.heartbeat_mining_workers.load(Ordering::Relaxed), 2);
+    }
+
     #[tokio::test]
     async fn public_node_settings_persist_announce_live_and_report_listener_restart() {
         const TOKEN: &str = "0123456789abcdef0123456789abcdef";
