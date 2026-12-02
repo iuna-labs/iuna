@@ -782,6 +782,82 @@ BEGIN SELECT RAISE(FAIL, 'stored chain prefix was deleted'); END;
     }
 
     #[test]
+    fn a_store_that_does_not_replay_to_its_own_metadata_is_refused() {
+        use crate::consensus::{TESTNET, pinned_genesis_for};
+
+        let (testnet_genesis, _) = pinned_genesis_for(&TESTNET).unwrap();
+        let testnet_json = serde_json::to_vec(&testnet_genesis).unwrap();
+        let testnet_hash = testnet_genesis.hash().to_vec();
+        let cases: [(&str, &str, Vec<rusqlite::types::Value>, &str); 8] = [
+            (
+                "another network",
+                "UPDATE consensus_chain_metadata SET network_id = ?1",
+                vec![TESTNET.id.to_owned().into()],
+                "stored chain does not identify",
+            ),
+            (
+                "another genesis hash",
+                "UPDATE consensus_chain_metadata SET genesis_hash = ?1",
+                vec![testnet_hash.clone().into()],
+                "stored chain does not identify",
+            ),
+            (
+                "another genesis block",
+                "UPDATE consensus_chain_blocks SET block_hash = ?1, block_json = ?2 WHERE height = 0",
+                vec![testnet_hash.into(), testnet_json.into()],
+                "stored genesis does not match the pinned block",
+            ),
+            (
+                "height ahead of the blocks",
+                "UPDATE consensus_chain_metadata SET height = height + 1",
+                vec![],
+                "stored metadata does not match replayed chain",
+            ),
+            (
+                "height behind the blocks",
+                "UPDATE consensus_chain_metadata SET height = height - 1",
+                vec![],
+                "stored metadata does not match replayed chain",
+            ),
+            (
+                "another tip hash",
+                "UPDATE consensus_chain_metadata SET tip_hash = zeroblob(32)",
+                vec![],
+                "stored metadata does not match replayed chain",
+            ),
+            (
+                "a missing block",
+                "DELETE FROM consensus_chain_blocks WHERE height = 1",
+                vec![],
+                "validating stored block 2",
+            ),
+            (
+                "a block under another height",
+                "UPDATE consensus_chain_blocks SET height = 9 WHERE height = 2",
+                vec![],
+                "stored block 9 has inconsistent identity",
+            ),
+        ];
+        for (name, statement, values, expected) in cases {
+            let directory = tempdir().unwrap();
+            let path = directory.path().join("chain.sqlite3");
+            let store = ConsensusChainStore::open(&path).unwrap();
+            let mut chain = two_block_chain(27);
+            append_block(&mut chain, 27);
+            store.save(&chain).unwrap();
+            assert_eq!(store.load().unwrap().unwrap().tip(), chain.tip(), "{name}");
+
+            let changed = Connection::open(&path)
+                .unwrap()
+                .execute(statement, rusqlite::params_from_iter(values))
+                .unwrap();
+            assert_eq!(changed, 1, "{name}");
+            let error = format!("{:#}", store.load().unwrap_err());
+            assert!(error.contains(expected), "{name}: {error}");
+        }
+    }
+
+    #[test]
     fn clear_does_not_touch_unrelated_ui_tables() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("chain.sqlite3");
