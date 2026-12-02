@@ -3008,6 +3008,381 @@ mod tests {
         block
     }
 
+    /// Mines a child of `parent` and applies it at `now`, after `change` edits the solved block.
+    fn apply_edited(
+        parent: &ConsensusState,
+        timestamp: u64,
+        now: u64,
+        change: impl FnOnce(&mut HeartbeatBlock),
+    ) -> Result<ConsensusState> {
+        let (mut block, _) = mine_child(parent, timestamp, [50; 32], Vec::new(), None)?;
+        change(&mut block);
+        apply_block(parent, &solved(block), now)
+    }
+
+    #[test]
+    fn each_header_commitment_is_checked_with_its_own_error() {
+        let (_, history) = eight_blocks();
+        let parent = &history[8];
+        let timestamp = parent.tip_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let edited =
+            |change: fn(&mut HeartbeatBlock)| apply_edited(parent, timestamp, timestamp, change);
+        assert!(edited(|_| ()).is_ok());
+        type Edit = fn(&mut HeartbeatBlock);
+        let cases: [(&str, Edit, &str); 8] = [
+            (
+                "other network",
+                |block| block.header.network = TESTNET.id.to_owned(),
+                "wrong protocol or network",
+            ),
+            (
+                "other protocol version",
+                |block| block.header.protocol_version += 1,
+                "wrong protocol or network",
+            ),
+            (
+                "skipped height",
+                |block| block.header.height += 1,
+                "block is not a direct child",
+            ),
+            (
+                "other parent",
+                |block| block.header.parent = Some([1; 32]),
+                "block is not a direct child",
+            ),
+            (
+                "payout commitment",
+                |block| block.header.payout_commitment = ZERO_HASH,
+                "invalid payout commitment",
+            ),
+            (
+                "post-state root",
+                |block| block.header.post_state_root = ZERO_HASH,
+                "invalid post-state root",
+            ),
+            (
+                "candidate without a sidecar",
+                |block| block.header.candidate_hash = Some([1; 32]),
+                "candidate commitment mismatch",
+            ),
+            (
+                "tickets root",
+                |block| block.header.tickets_root = [1; 32],
+                "incorrect ticket Merkle root",
+            ),
+        ];
+        for (name, change, error) in cases {
+            assert_eq!(
+                edited(change).map(|_| ()),
+                Err(ConsensusError::Invalid(error)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn timestamps_must_pass_the_median_and_stay_within_ten_minutes_of_the_clock() {
+        let (_, history) = eight_blocks();
+        let parent = &history[8];
+        // Genesis and eight blocks 60 seconds apart: the median of nine is the fifth.
+        let genesis = history[0].tip_timestamp;
+        assert_eq!(parent.recent_timestamps.len(), 9);
+        assert_eq!(parent.median_time_past().unwrap(), genesis + 4 * 60);
+        let out_of_bounds = Err(ConsensusError::Invalid(
+            "timestamp outside consensus bounds",
+        ));
+        let at =
+            |timestamp: u64, now: u64| apply_edited(parent, timestamp, now, |_| ()).map(|_| ());
+        let now = parent.tip_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
+        assert_eq!(at(genesis + 4 * 60, now), out_of_bounds);
+        assert_eq!(at(genesis + 4 * 60 + 1, now), Ok(()));
+        assert_eq!(at(now + MAX_FUTURE_TIME_SECS, now), Ok(()));
+        assert_eq!(at(now + MAX_FUTURE_TIME_SECS + 1, now), out_of_bounds);
+    }
+
+    #[test]
+    fn median_time_past_sorts_takes_the_upper_middle_and_keeps_eleven_timestamps() {
+        let (_, mut state) = pinned_genesis().unwrap();
+        state.recent_timestamps = vec![40, 10, 30, 20];
+        assert_eq!(state.median_time_past().unwrap(), 30);
+        state.recent_timestamps = vec![5, 1, 3];
+        assert_eq!(state.median_time_past().unwrap(), 3);
+        state.recent_timestamps.clear();
+        assert_eq!(
+            state.median_time_past(),
+            Err(ConsensusError::Invalid("missing median-time-past context"))
+        );
+
+        let mut chain = Chain::from_genesis().unwrap();
+        let mut tip = chain.tip().clone();
+        for _ in 0..MEDIAN_TIME_WINDOW + 1 {
+            tip = extend(&mut chain, &tip, 49);
+        }
+        assert_eq!(tip.recent_timestamps.len(), MEDIAN_TIME_WINDOW);
+        assert_eq!(*tip.recent_timestamps.last().unwrap(), tip.tip_timestamp);
+        assert_eq!(
+            tip.median_time_past().unwrap(),
+            tip.tip_timestamp - 5 * HEARTBEAT_TARGET_INTERVAL_SECS
+        );
+    }
+
+    #[test]
+    fn heartbeat_and_sidecar_sizes_are_limited_to_the_byte() {
+        let (_, history) = eight_blocks();
+        let parent = &history[8];
+        let timestamp = parent.tip_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let (block, _) = mine_child(parent, timestamp, [50; 32], Vec::new(), None).unwrap();
+        // The size checks come first; a block exactly at a limit fails only later checks.
+        let with_ticket_bytes = |size: usize| {
+            let mut block = block.clone();
+            let mut ticket = signed_ticket(&[], 1, 1, None, 1);
+            ticket.inputs.push(TicketInput {
+                previous_output: OutPoint {
+                    transaction_id: [1; 32],
+                    output_index: 0,
+                },
+                public_key: [2; 32],
+                signature: Vec::new(),
+            });
+            block.tickets = vec![ticket];
+            let padding = size - block.canonical_size();
+            block.tickets[0].inputs[0].signature = vec![0; padding];
+            assert_eq!(block.canonical_size(), size);
+            apply_block(parent, &solved(block), timestamp)
+        };
+        assert_eq!(
+            with_ticket_bytes(MAX_HEARTBEAT_BLOCK_BYTES).map(|_| ()),
+            Err(ConsensusError::Invalid("incorrect ticket Merkle root"))
+        );
+        assert_eq!(
+            with_ticket_bytes(MAX_HEARTBEAT_BLOCK_BYTES + 1).map(|_| ()),
+            Err(ConsensusError::Invalid("Heartbeat block exceeds 16 KiB"))
+        );
+
+        let with_sidecar_bytes = |size: usize| {
+            let mut transaction = signed_payment(&[], &[1]);
+            transaction.inputs.push(Input {
+                previous_output: OutPoint {
+                    transaction_id: [1; 32],
+                    output_index: 0,
+                },
+                public_key: [2; 32],
+                signature: Vec::new(),
+            });
+            let mut sidecar = Sidecar {
+                header: CandidateHeader {
+                    version: PROTOCOL_VERSION,
+                    lottery_heartbeat: [3; 32],
+                    lottery_height: 1,
+                    parent_anchor: LEDGER_GENESIS_ANCHOR,
+                    ticket_id: [4; 32],
+                    slot: 0,
+                    lottery_output: [5; 32],
+                    transactions_root: [6; 32],
+                    signature: Vec::new(),
+                },
+                transactions: vec![transaction],
+            };
+            let padding = size - sidecar.canonical().len();
+            sidecar.transactions[0].inputs[0].signature = vec![0; padding];
+            assert_eq!(sidecar.canonical().len(), size);
+            let mut block = block.clone();
+            block.header.candidate_hash = Some(sidecar.header.hash());
+            block.sidecar = Some(sidecar);
+            apply_block(parent, &solved(block), timestamp)
+        };
+        assert_eq!(
+            with_sidecar_bytes(MAX_LEDGER_SIDECAR_BYTES).map(|_| ()),
+            Err(ConsensusError::Invalid("invalid candidate header"))
+        );
+        assert_eq!(
+            with_sidecar_bytes(MAX_LEDGER_SIDECAR_BYTES + 1).map(|_| ()),
+            Err(ConsensusError::Invalid("Ledger sidecar exceeds 512 KiB"))
+        );
+    }
+
+    /// Every consensus hash that another implementation must reproduce, over fixed inputs. A
+    /// change to any encoding, domain tag or field order shows up here as a changed vector.
+    #[test]
+    fn derived_ids_and_roots_match_their_known_answers() {
+        let point = |byte: u8, index: u32| OutPoint {
+            transaction_id: [byte; 32],
+            output_index: index,
+        };
+        let transaction = Transaction {
+            version: PROTOCOL_VERSION,
+            inputs: vec![Input {
+                previous_output: point(1, 2),
+                public_key: [3; 32],
+                signature: vec![4; 64],
+            }],
+            outputs: vec![
+                Output {
+                    owner: [5; 32],
+                    value: 6,
+                },
+                Output {
+                    owner: [7; 32],
+                    value: 8,
+                },
+            ],
+        };
+        let ticket = TicketTransaction {
+            version: PROTOCOL_VERSION,
+            inputs: vec![TicketInput {
+                previous_output: point(9, 10),
+                public_key: [11; 32],
+                signature: vec![12; 64],
+            }],
+            budget: 13,
+            duration: 14,
+            mining_public_key: [15; 32],
+            lottery_seed: [16; 32],
+            change: Some(Output {
+                owner: [17; 32],
+                value: 18,
+            }),
+        };
+        let candidate = CandidateHeader {
+            version: PROTOCOL_VERSION,
+            lottery_heartbeat: [19; 32],
+            lottery_height: 20,
+            parent_anchor: [21; 32],
+            ticket_id: [22; 32],
+            slot: 23,
+            lottery_output: [24; 32],
+            transactions_root: [25; 32],
+            signature: vec![26; 64],
+        };
+        let payouts = PayoutBreakdown {
+            subsidy: 27,
+            winner_fees: 28,
+            heartbeat_fees: 29,
+            inclusion_fees: 30,
+            expenditure: 31,
+        };
+        let (a, b, c) = ([32; 32], [33; 32], [34; 32]);
+        let (mut state, _) = funded_genesis(&[35]);
+        state
+            .tickets
+            .insert(ticket.id(), ticket_record(&ticket, 36));
+        let (_, _, winner, _) = deadline_winner_fixture();
+
+        let actual = [
+            ("address", address_from_public_key(&[3; 32])),
+            ("transaction id", transaction.id()),
+            ("ticket id", ticket.id()),
+            ("candidate hash", candidate.hash()),
+            (
+                "payout commitment",
+                tagged_hash(b"IUNA-PAYOUTS-v1", &payouts.canonical()),
+            ),
+            (
+                "ledger settlement id",
+                ledger_settlement_id([37; 32], 38, [39; 32], [40; 32], [41; 32], &payouts),
+            ),
+            (
+                "heartbeat payout id",
+                heartbeat_payout_id([42; 32], 43, [44; 32], Some([45; 32]), &payouts),
+            ),
+            (
+                "heartbeat payout id without candidate",
+                heartbeat_payout_id([42; 32], 43, [44; 32], None, &payouts),
+            ),
+            ("merkle root of none", merkle_root(&[])),
+            ("merkle root of one", merkle_root(&[a])),
+            ("merkle root of two", merkle_root(&[a, b])),
+            ("merkle root of three", merkle_root(&[a, b, c])),
+            ("state root", state.state_root()),
+            ("lottery output", winner.output),
+        ]
+        .map(|(name, hash)| (name, hex_of(&hash)));
+        let expected = [
+            (
+                "address",
+                "17dba95a26baa7a2ce696e155012a40c2da86a43a8f587e907d589e7fe6a5c66",
+            ),
+            (
+                "transaction id",
+                "9f04e914861b347c6ecc2bd4e589b59f76b054f6b7ffbf47039ba41ec13594dd",
+            ),
+            (
+                "ticket id",
+                "93ab9c9f360927e1562e3531b2c25f3c61a0840a13908027f0c75fe6d0a1a1d7",
+            ),
+            (
+                "candidate hash",
+                "08a89822050e40f74576e8a5c8e036797f897eda9a49337a4f634bb3345212e4",
+            ),
+            (
+                "payout commitment",
+                "413b998341685ba2847fa7fe1fcf06c087241f6b5904ad9cb8e44b418d4deab3",
+            ),
+            (
+                "ledger settlement id",
+                "a577f551ffa4606f4b5e8e1c9c163c02aa0974a45e901a7d8e8868d47d2ddebb",
+            ),
+            (
+                "heartbeat payout id",
+                "f55b1ff659d14438833d485017910eece570f07654b67f867b69c20e22556612",
+            ),
+            (
+                "heartbeat payout id without candidate",
+                "7369113cafda7ee552c9273d0e6acc539a175d118bb74eed39af99eb44bc0203",
+            ),
+            (
+                "merkle root of none",
+                "a775eaaae2970cd0152be1a3cc4aac3c3d9be2cb7b9fbbfcd231e289231c9a33",
+            ),
+            (
+                "merkle root of one",
+                "349a5bbb2e839a0c368f616e2b2451d503cb91af919017525878963910866ebb",
+            ),
+            (
+                "merkle root of two",
+                "77523953120899a3f6dd63c3bf34574ca635f12bb6ca0d89d8fab2069c154a71",
+            ),
+            (
+                "merkle root of three",
+                "11e88afeef48d1a88ffe53a4b0b2a6c7480c6608171689ae5c333eb4c2c04a2e",
+            ),
+            (
+                "state root",
+                "cf360c3e098a668c42c14347e42cf76d048b55a0b005dcd1a4d6ff9acbbf7a33",
+            ),
+            (
+                "lottery output",
+                "00973b5bc489567547ce2f1b540dfd62ca413ba31cd582897dc3f53d62237264",
+            ),
+        ]
+        .map(|(name, hex)| (name, hex.to_owned()));
+        assert_eq!(actual, expected);
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn ticket_record(ticket: &TicketTransaction, included_height: u64) -> TrackedTicket {
+        TrackedTicket {
+            id: ticket.id(),
+            included_height,
+            budget: ticket.budget,
+            duration: ticket.duration,
+            mining_public_key: ticket.mining_public_key,
+            lottery_seed: ticket.lottery_seed,
+        }
+    }
+
+    #[test]
+    fn empty_payouts_create_no_outputs() {
+        let (_, history) = eight_blocks();
+        // No tickets and no Ledger block: the Heartbeat payout is zero and must not exist.
+        for pair in history.windows(2) {
+            assert_eq!(pair[1].utxos, pair[0].utxos);
+        }
+    }
+
     #[test]
     fn extreme_timestamps_clamp_the_target_without_a_huge_shift() {
         assert_eq!(
