@@ -121,11 +121,63 @@ test('downloads page lists the release artifacts and the source build', () => {
 
   assert.match(downloads, /cargo run --release/);
   assert.doesNotMatch(downloads, /iuna-mainnet-candidate/);
-  assert.match(downloads, /src="\/assets\/iuna-downloads\.js"/);
-  assert.match(downloads, /data-downloads-version="\$\{IUNA_VERSION\}"/);
-  assert.doesNotMatch(downloads, /<script>/);
+  assert.match(downloads, /Release v\$\{IUNA_VERSION\}/);
+  assert.match(downloads, /<tbody data-download-rows>/);
+  // The release rows are written at build time; the page runs no script of its own.
+  assert.doesNotMatch(downloads, /<script/);
   for (const file of ['linux-x86_64.tar.gz', 'linux-aarch64.tar.gz', 'macos-aarch64-desktop.app.zip', 'windows-x86_64-desktop-setup.exe']) {
-    assert.match(content('www/assets/iuna-downloads.js'), new RegExp(file.replace(/\./g, '\\.')));
+    assert.match(content('scripts/render_downloads_page.py'), new RegExp(`"${file.replace(/\./g, '\\.')}"`));
+  }
+  assert.match(content('Dockerfile'), /render_downloads_page\.py[\s\\]+\/site\/downloads\.html \/site\/downloads "\$version" \/site\/downloads\/index\.html/);
+});
+
+test('the downloads page build writes one row per release file present', () => {
+  const { execFileSync } = require('node:child_process');
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const root = mkdtempSync(join(tmpdir(), 'iuna-downloads-page-'));
+  const render = (version) => {
+    execFileSync('python3', [
+      join(__dirname, '..', 'scripts', 'render_downloads_page.py'),
+      join(__dirname, '..', 'www', 'downloads.html'),
+      join(root, 'downloads'),
+      version,
+      join(root, 'index.html'),
+    ], { stdio: 'pipe' });
+    return readFileSync(join(root, 'index.html'), 'utf8');
+  };
+  try {
+    mkdirSync(join(root, 'downloads'));
+    writeFileSync(join(root, 'downloads', 'iuna-v0.6.6-linux-x86_64.tar.gz'), Buffer.alloc(1572864));
+    writeFileSync(join(root, 'downloads', 'iuna-v0.6.6-windows-x86_64-desktop-setup.exe'), 'x');
+    // Another version's file and a signature are not release rows.
+    writeFileSync(join(root, 'downloads', 'iuna-v0.6.5-linux-aarch64.tar.gz'), 'x');
+    writeFileSync(join(root, 'downloads', 'iuna-v0.6.6-linux-x86_64.tar.gz.sig'), 'x');
+
+    const page = render('v0.6.6');
+    assert.doesNotMatch(page, /\$\{IUNA_VERSION\}/);
+    assert.match(page, /Release v0\.6\.6/);
+    const rows = page.slice(page.indexOf('<tbody data-download-rows>'), page.indexOf('</tbody>'));
+    assert.deepEqual(
+      [...rows.matchAll(/href="([^"]+)"/g)].map((match) => match[1]),
+      ['/downloads/iuna-v0.6.6-windows-x86_64-desktop-setup.exe', '/downloads/iuna-v0.6.6-linux-x86_64.tar.gz'],
+    );
+    assert.match(rows, /<td class="size">1\.5 MB<\/td>/);
+    assert.doesNotMatch(rows, /pending/);
+
+    assert.match(render('0.6.7'), /class="pending">Release files have not been uploaded for this version yet\./);
+    assert.throws(() => render('latest'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the main site revalidates pages and assets on every visit', () => {
+  const nginx = content('nginx.conf');
+  const main = nginx.slice(0, nginx.indexOf('server_name wallet.getiuna.org'));
+  for (const location of ['location / {', 'location /downloads/ {']) {
+    const block = main.slice(main.indexOf(location), main.indexOf('}', main.indexOf(location)));
+    assert.match(block, /add_header Cache-Control "no-cache" always;/, location);
   }
 });
 

@@ -57,9 +57,9 @@
     </div>
   </div>
 
-  <main class="wrap" data-downloads-version="${IUNA_VERSION}">
+  <main class="wrap">
     <div class="intro">
-      <span class="label">Release <span data-download-version>v${IUNA_VERSION}</span></span>
+      <span class="label">Release v${IUNA_VERSION}</span>
       <h1>Download iuna</h1>
       <p class="lede">Run a node to validate both chains, buy mining tickets and sign Ledger blocks when one wins. Every node on another machine makes the network harder to capture.</p>
     </div>
@@ -78,7 +78,7 @@
       <table class="files">
         <thead><tr><th>Platform</th><th>Size</th><th><span class="visually-hidden">Download</span></th></tr></thead>
         <tbody data-download-rows>
-          <tr><td colspan="3" class="pending">Looking for release files…</td></tr>
+          <!-- One row per release file, written by scripts/render_downloads_page.py. -->
         </tbody>
       </table>
       <p class="verify">
@@ -113,6 +113,5 @@ cargo run --release</code></pre>
       </nav>
     </div>
   </footer>
-  <script src="/assets/iuna-downloads.js"></script>
 </body>
 </html>

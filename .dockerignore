@@ -21,6 +21,7 @@
 !stats/**
 !downloads/**
 !scripts/inject_cloudflare_analytics.py
+!scripts/render_downloads_page.py
 !src-tauri/icons/128x128@2x.png
 !src-tauri/icons/icon.ico
 !src-tauri/icons/icon.svg
