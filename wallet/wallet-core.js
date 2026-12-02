@@ -463,9 +463,12 @@ export function parseIuna(value) {
 
 export function formatIuna(value) {
   const amount = BigInt(value || 0);
-  const whole = amount / 100_000_000n;
-  const fraction = (amount % 100_000_000n).toString().padStart(8, "0").replace(/0+$/, "");
-  return fraction ? `${whole}.${fraction}` : whole.toString();
+  // Split the magnitude: BigInt `%` keeps the sign, which would print -1.5 as "-1.-5".
+  const magnitude = amount < 0n ? -amount : amount;
+  const sign = amount < 0n ? "-" : "";
+  const whole = magnitude / 100_000_000n;
+  const fraction = (magnitude % 100_000_000n).toString().padStart(8, "0").replace(/0+$/, "");
+  return sign + (fraction ? `${whole}.${fraction}` : whole.toString());
 }
 
 export function hexBytes(value) {

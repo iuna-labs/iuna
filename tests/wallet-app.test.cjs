@@ -555,3 +555,81 @@ test('browser wallet refuses a node of another network before showing its balanc
     globalThis.fetch = originalFetch;
   }
 });
+
+test('amounts parse to exact units and format back unchanged', () => {
+  const units = [
+    ['0', 0],
+    ['1', 100_000_000],
+    ['0.00000001', 1],
+    ['1.5', 150_000_000],
+    [' 2.25 ', 225_000_000],
+    ['007', 700_000_000],
+    ['42076801', 4_207_680_100_000_000],
+    ['90071992.54740991', Number.MAX_SAFE_INTEGER],
+  ];
+  for (const [text, expected] of units) {
+    assert.equal(core.parseIuna(text), expected, text);
+  }
+  // Anything ambiguous is refused rather than read as another amount.
+  for (const text of ['', '.5', '1.', '1,5', '1.000000001', '-1', '+1', '1e3', '0x10', '1 000', 'Infinity', '١', '1.5 IUNA']) {
+    assert.throws(() => core.parseIuna(text), /at most 8 decimals/, JSON.stringify(text));
+  }
+  assert.throws(() => core.parseIuna('90071992.54740992'), /too large/);
+
+  for (const [value, expected] of [
+    [0, '0'],
+    [null, '0'],
+    [1, '0.00000001'],
+    [150_000_000, '1.5'],
+    [200_000_000, '2'],
+    [100_000_010, '1.0000001'],
+    ['4207680100000000', '42076801'],
+    [-150_000_000, '-1.5'],
+    [-1, '-0.00000001'],
+  ]) {
+    assert.equal(core.formatIuna(value), expected, String(value));
+  }
+  for (const value of [1, 9, 10, 99_999_999, 100_000_000, 123_456_789, 4_207_680_100_000_000, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(core.parseIuna(core.formatIuna(value)), value, String(value));
+  }
+});
+
+test('an encrypted wallet opens only with its password and unaltered record', async () => {
+  const phrase = `${Array(23).fill('abandon').join(' ')} art`;
+  const wallet = await core.walletFromEntropy(await mnemonic.mnemonicEntropy(phrase));
+  const password = 'correct horse battery';
+  const record = await core.encryptWallet(phrase, password, wallet.publicKeyHex);
+
+  assert.equal(record.publicKey, wallet.publicKeyHex);
+  assert.doesNotMatch(JSON.stringify(record), /abandon/);
+  const opened = await core.decryptWallet(record, password, mnemonic.mnemonicEntropy);
+  assert.equal(opened.seedPhrase, phrase);
+  assert.equal(opened.publicKeyHex, wallet.publicKeyHex);
+
+  // A fresh salt and IV each time, so two backups of one seed share no ciphertext.
+  const again = await core.encryptWallet(phrase, password, wallet.publicKeyHex);
+  assert.notEqual(again.salt, record.salt);
+  assert.notEqual(again.iv, record.iv);
+  assert.notEqual(again.ciphertext, record.ciphertext);
+
+  const other = await core.walletFromEntropy(new Uint8Array(32).fill(1));
+  assert.notEqual(other.publicKeyHex, wallet.publicKeyHex);
+  const flipped = (text) => `${text[0] === 'A' ? 'B' : 'A'}${text.slice(1)}`;
+  for (const [name, attempt] of [
+    ['wrong password', () => core.decryptWallet(record, 'correct horse battery!', mnemonic.mnemonicEntropy)],
+    // The public key is authenticated data: relabelling the record breaks it.
+    ['other public key', () => core.decryptWallet({ ...record, publicKey: other.publicKeyHex }, password, mnemonic.mnemonicEntropy)],
+    ['altered ciphertext', () => core.decryptWallet({ ...record, ciphertext: flipped(record.ciphertext) }, password, mnemonic.mnemonicEntropy)],
+    ['altered IV', () => core.decryptWallet({ ...record, iv: flipped(record.iv) }, password, mnemonic.mnemonicEntropy)],
+    ['altered salt', () => core.decryptWallet({ ...record, salt: flipped(record.salt) }, password, mnemonic.mnemonicEntropy)],
+  ]) {
+    await assert.rejects(attempt, /Incorrect password or damaged wallet/, name);
+  }
+
+  // A record whose seed belongs to another key is refused even with the right password.
+  const mislabelled = await core.encryptWallet(phrase, password, other.publicKeyHex);
+  await assert.rejects(core.decryptWallet(mislabelled, password, mnemonic.mnemonicEntropy), /Incorrect password or damaged wallet/);
+
+  await assert.rejects(core.encryptWallet(phrase, '123456789', wallet.publicKeyHex), /at least 10 characters/);
+  assert.equal((await core.encryptWallet(phrase, '1234567890', wallet.publicKeyHex)).publicKey, wallet.publicKeyHex);
+});
