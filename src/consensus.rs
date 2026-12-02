@@ -3992,6 +3992,373 @@ mod tests {
         );
     }
 
+    type Coin = (OutPoint, Amount);
+
+    /// Genesis plus outputs of `values` owned by the genesis key, with `minted` raised to match.
+    fn funded_genesis(values: &[Amount]) -> (ConsensusState, Vec<Coin>) {
+        let (_, mut state) = pinned_genesis().unwrap();
+        let owner = address_from_public_key(&GENESIS_MINER);
+        let coins: Vec<Coin> = values
+            .iter()
+            .enumerate()
+            .map(|(index, &value)| {
+                let point = OutPoint {
+                    transaction_id: [0xa0; 32],
+                    output_index: index as u32,
+                };
+                state.utxos.insert(point.clone(), Output { owner, value });
+                (point, value)
+            })
+            .collect();
+        state.minted = state.monetary_total().unwrap();
+        (state, coins)
+    }
+
+    fn coin_values(coins: &[Coin]) -> Vec<Amount> {
+        coins.iter().map(|(_, value)| *value).collect()
+    }
+
+    /// A payment from `coins`, each signed by the genesis key over the values given there.
+    fn signed_payment(coins: &[Coin], outputs: &[Amount]) -> Transaction {
+        let key = SigningKey::from_bytes(&GENESIS_SECRET);
+        let mut transaction = Transaction {
+            version: PROTOCOL_VERSION,
+            inputs: coins
+                .iter()
+                .map(|(point, _)| Input {
+                    previous_output: point.clone(),
+                    public_key: GENESIS_MINER,
+                    signature: Vec::new(),
+                })
+                .collect(),
+            outputs: outputs
+                .iter()
+                .map(|&value| Output {
+                    owner: [42; 32],
+                    value,
+                })
+                .collect(),
+        };
+        let values = coin_values(coins);
+        for index in 0..coins.len() {
+            transaction.inputs[index].signature = key
+                .sign(&transaction.signing_digest(index, &values).unwrap())
+                .to_bytes()
+                .to_vec();
+        }
+        transaction
+    }
+
+    /// A ticket from `coins`, each signed by the genesis key over the values given there.
+    fn signed_ticket(
+        coins: &[Coin],
+        budget: Amount,
+        duration: u64,
+        change: Option<Amount>,
+        seed: u8,
+    ) -> TicketTransaction {
+        let key = SigningKey::from_bytes(&GENESIS_SECRET);
+        let mut ticket = TicketTransaction {
+            version: PROTOCOL_VERSION,
+            inputs: coins
+                .iter()
+                .map(|(point, _)| TicketInput {
+                    previous_output: point.clone(),
+                    public_key: GENESIS_MINER,
+                    signature: Vec::new(),
+                })
+                .collect(),
+            budget,
+            duration,
+            mining_public_key: [9; 32],
+            lottery_seed: [seed; 32],
+            change: change.map(|value| Output {
+                owner: address_from_public_key(&GENESIS_MINER),
+                value,
+            }),
+        };
+        let values = coin_values(coins);
+        for index in 0..coins.len() {
+            ticket.inputs[index].signature = key
+                .sign(&ticket.signing_digest(index, &values).unwrap())
+                .to_bytes()
+                .to_vec();
+        }
+        ticket
+    }
+
+    fn by_id<T>(mut items: Vec<T>, id: impl Fn(&T) -> Hash) -> Vec<T> {
+        items.sort_by_key(|item| id(item));
+        items
+    }
+
+    #[test]
+    fn ledger_batches_reject_double_spends_inflation_and_bad_shapes() {
+        let (state, coins) = funded_genesis(&[1_000, 500]);
+        let coin = &coins[0..1];
+        let unknown = [(
+            OutPoint {
+                transaction_id: [0xb0; 32],
+                output_index: 0,
+            },
+            1_000,
+        )];
+        let first = signed_payment(coin, &[900]);
+        let spends_first = signed_payment(
+            &[(
+                OutPoint {
+                    transaction_id: first.id(),
+                    output_index: 0,
+                },
+                900,
+            )],
+            &[800],
+        );
+        let mut wrong_version = first.clone();
+        wrong_version.version += 1;
+        let cases: Vec<(&str, Vec<Transaction>, Result<Amount>)> = vec![
+            ("fee", vec![first.clone()], Ok(100)),
+            ("exact spend", vec![signed_payment(coin, &[1_000])], Ok(0)),
+            (
+                "two inputs",
+                vec![signed_payment(&coins, &[1_400])],
+                Ok(100),
+            ),
+            (
+                "inflation",
+                vec![signed_payment(coin, &[1_001])],
+                Err(ConsensusError::Invalid("transaction creates value")),
+            ),
+            (
+                "zero output",
+                vec![signed_payment(coin, &[900, 0])],
+                Err(ConsensusError::Invalid("zero-valued transaction output")),
+            ),
+            (
+                "no outputs",
+                vec![signed_payment(coin, &[])],
+                Err(ConsensusError::Invalid("invalid transaction shape")),
+            ),
+            (
+                "no inputs",
+                vec![signed_payment(&[], &[1])],
+                Err(ConsensusError::Invalid("invalid transaction shape")),
+            ),
+            (
+                "wrong version",
+                vec![wrong_version],
+                Err(ConsensusError::Invalid("invalid transaction shape")),
+            ),
+            (
+                "unknown input",
+                vec![signed_payment(&unknown, &[900])],
+                Err(ConsensusError::Invalid("missing Ledger input")),
+            ),
+            (
+                "same input twice in one transaction",
+                vec![signed_payment(
+                    &[coins[0].clone(), coins[0].clone()],
+                    &[1_500],
+                )],
+                Err(ConsensusError::Invalid("duplicate input in Ledger batch")),
+            ),
+            (
+                "double spend across the batch",
+                by_id(
+                    vec![first.clone(), signed_payment(coin, &[800])],
+                    Transaction::id,
+                ),
+                Err(ConsensusError::Invalid("duplicate input in Ledger batch")),
+            ),
+            (
+                "spends an output created in the same batch",
+                by_id(vec![first, spends_first], Transaction::id),
+                Err(ConsensusError::Invalid("missing Ledger input")),
+            ),
+        ];
+        for (name, batch, expected) in cases {
+            assert_eq!(
+                validate_pending_transactions(&state, &batch),
+                expected,
+                "{name}"
+            );
+            assert_eq!(
+                apply_ledger_batch(&mut state.clone(), &batch),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn ticket_batches_enforce_budget_fee_duration_and_inputs() {
+        let minimum = minimum_ticket_budget(1, INITIAL_LEDGER_SUBSIDY).unwrap();
+        let longest = minimum_ticket_budget(MAX_TICKET_DURATION, INITIAL_LEDGER_SUBSIDY).unwrap();
+        let value = longest + 1_000;
+        let (state, coins) = funded_genesis(&[value, value]);
+        let coin = &coins[0..1];
+        let other_key = SigningKey::from_bytes(&[7; 32]);
+        let with = |change: Option<Amount>| signed_ticket(coin, minimum, 1, change, 1);
+        let mut empty = with(None);
+        empty.inputs.clear();
+        let mut wrong_version = with(None);
+        wrong_version.version += 1;
+        let mut foreign = with(None);
+        foreign.inputs[0].public_key = other_key.verifying_key().to_bytes();
+        let first = with(Some(value - minimum - 1));
+        let spends_change = signed_ticket(
+            &[(
+                OutPoint {
+                    transaction_id: first.id(),
+                    output_index: 0,
+                },
+                value - minimum - 1,
+            )],
+            minimum,
+            1,
+            None,
+            2,
+        );
+        let unknown = [(
+            OutPoint {
+                transaction_id: [0xb0; 32],
+                output_index: 0,
+            },
+            value,
+        )];
+        let cases: Vec<(&str, Vec<TicketTransaction>, Result<Amount>)> = vec![
+            ("minimum budget, fee 1", vec![first.clone()], Ok(1)),
+            ("no change", vec![with(None)], Ok(value - minimum)),
+            (
+                "longest duration",
+                vec![signed_ticket(coin, longest, MAX_TICKET_DURATION, None, 1)],
+                Ok(value - longest),
+            ),
+            (
+                "budget one unit short",
+                vec![signed_ticket(coin, minimum - 1, 1, None, 1)],
+                Err(ConsensusError::Invalid(
+                    "ticket budget below consensus minimum",
+                )),
+            ),
+            (
+                "duration zero",
+                vec![signed_ticket(coin, minimum, 0, None, 1)],
+                Err(ConsensusError::Invalid("ticket duration out of range")),
+            ),
+            (
+                "duration past the maximum",
+                vec![signed_ticket(
+                    coin,
+                    longest,
+                    MAX_TICKET_DURATION + 1,
+                    None,
+                    1,
+                )],
+                Err(ConsensusError::Invalid("ticket duration out of range")),
+            ),
+            (
+                "zero change",
+                vec![with(Some(0))],
+                Err(ConsensusError::Invalid("zero-valued ticket change")),
+            ),
+            (
+                "zero fee",
+                vec![with(Some(value - minimum))],
+                Err(ConsensusError::Invalid(
+                    "ticket inclusion fee must be positive",
+                )),
+            ),
+            (
+                "change exceeds the inputs",
+                vec![with(Some(value - minimum + 1))],
+                Err(ConsensusError::Invalid(
+                    "ticket inputs do not cover budget and change",
+                )),
+            ),
+            (
+                "no inputs",
+                vec![empty],
+                Err(ConsensusError::Invalid("invalid ticket shape")),
+            ),
+            (
+                "wrong version",
+                vec![wrong_version],
+                Err(ConsensusError::Invalid("invalid ticket shape")),
+            ),
+            (
+                "input owned by another key",
+                vec![foreign],
+                Err(ConsensusError::Invalid("ticket input owner mismatch")),
+            ),
+            (
+                "unknown input",
+                vec![signed_ticket(&unknown, minimum, 1, None, 1)],
+                Err(ConsensusError::Invalid("missing ticket input")),
+            ),
+            (
+                "double spend across the batch",
+                by_id(
+                    vec![with(None), signed_ticket(coin, minimum, 1, None, 2)],
+                    TicketTransaction::id,
+                ),
+                Err(ConsensusError::Invalid("duplicate input in ticket batch")),
+            ),
+            (
+                "spends change created in the same batch",
+                by_id(vec![first, spends_change], TicketTransaction::id),
+                Err(ConsensusError::Invalid("missing ticket input")),
+            ),
+        ];
+        for (name, batch, expected) in cases {
+            assert_eq!(validate_pending_tickets(&state, &batch), expected, "{name}");
+            let mut payouts = PayoutBreakdown::default();
+            assert_eq!(
+                apply_ticket_batch(&mut state.clone(), state.height + 1, &batch, &mut payouts)
+                    .map(|()| payouts.inclusion_fees),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_may_fill_the_ticket_cap_but_not_exceed_it() {
+        let budget = minimum_ticket_budget(1, INITIAL_LEDGER_SUBSIDY).unwrap();
+        let (mut state, coins) = funded_genesis(&[budget + 1, budget + 1]);
+        for index in 0..MAX_TRACKED_TICKETS as u64 - 1 {
+            // Long-lived and not yet active, so none completes or wins a lottery at height 1.
+            let mut tracked = ticket(1_000, MAX_TICKET_DURATION, 0);
+            tracked.id[..8].copy_from_slice(&index.to_be_bytes());
+            state.tickets.insert(tracked.id, tracked);
+        }
+        state.minted = state.monetary_total().unwrap();
+        let timestamp = state.tip_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let tickets: Vec<_> = coins
+            .iter()
+            .enumerate()
+            .map(|(index, coin)| {
+                signed_ticket(std::slice::from_ref(coin), budget, 1, None, index as u8)
+            })
+            .collect();
+
+        let (_, filled) =
+            mine_child(&state, timestamp, [11; 32], tickets[..1].to_vec(), None).unwrap();
+        assert_eq!(filled.tickets.len(), MAX_TRACKED_TICKETS);
+
+        assert_eq!(
+            mine_child(
+                &state,
+                timestamp,
+                [11; 32],
+                by_id(tickets, TicketTransaction::id),
+                None
+            )
+            .map(|_| ()),
+            Err(ConsensusError::Invalid("tracked ticket cap exceeded"))
+        );
+    }
+
     #[test]
     fn signature_domains_separate_payments_from_tickets() {
         let point = OutPoint {
@@ -4453,6 +4820,43 @@ mod tests {
             target_after_solvetime(&parent, 30 * 24 * 60 * 60),
             BigUint::from_bytes_be(&MAX_TARGET)
         );
+    }
+
+    #[test]
+    fn asert_targets_match_known_answers_and_track_the_exact_exponential() {
+        // With a power-of-two parent the child is `factor << (184 + shifts)`, so each row pins
+        // the 16-bit polynomial factor, the rounding of the exponent and the whole-number shift.
+        let parent = BigUint::one() << 200usize;
+        let half_life = ASERT_HALF_LIFE_SECS as f64;
+        for (solvetime, factor, shifts) in [
+            (-60_i64, 128_084_u32, -1_i64),
+            (0, 129_571, -1),
+            (1, 129_595, -1),
+            (59, 131_047, -1),
+            (60, 65_536, 0),
+            (61, 65_549, 0),
+            (1_800, 91_610, 0),
+            (3_599, 129_546, 0),
+            (3_660, 65_536, 1),
+            (7_260, 65_536, 2),
+        ] {
+            let (_, mut state) = pinned_genesis().unwrap();
+            state.height = 10;
+            state.tip_target = biguint_hash(&parent).unwrap();
+            let previous = chain_params().genesis_timestamp + 1_000;
+            state.recent_timestamps =
+                vec![previous, previous.checked_add_signed(solvetime).unwrap()];
+            let target = BigUint::from_bytes_be(&expected_target(&state, 11).unwrap());
+            let expected = BigUint::from(factor) << usize::try_from(184 + shifts).unwrap();
+            assert_eq!(target, expected, "solvetime {solvetime}");
+
+            let exact = 2f64.powf((solvetime - 60) as f64 / half_life);
+            let approximated = f64::from(factor) / 65_536.0 * 2f64.powi(shifts as i32);
+            assert!(
+                (approximated / exact - 1.0).abs() < 1e-4,
+                "solvetime {solvetime}: {approximated} vs {exact}"
+            );
+        }
     }
 
     #[test]
