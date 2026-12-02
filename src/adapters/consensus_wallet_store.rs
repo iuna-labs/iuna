@@ -430,6 +430,105 @@ mod tests {
     }
 
     #[test]
+    fn only_a_24_word_phrase_with_a_valid_checksum_restores() {
+        let directory = tempfile::tempdir().unwrap();
+        let restore_error = |name: &str, phrase: &str| {
+            let path = directory.path().join(name);
+            let error = format!(
+                "{:#}",
+                restore(&path, "restore password", phrase)
+                    .err()
+                    .expect("refused")
+            );
+            assert!(!path.exists(), "{name}");
+            error
+        };
+        // A valid 12-word phrase still holds only 16 bytes of entropy.
+        let twelve = format!("{} about", ["abandon"; 11].join(" "));
+        assert!(restore_error("twelve", &twelve).contains("recovery phrase must contain 24 words"));
+        let bad_checksum = ["abandon"; 24].join(" ");
+        assert!(restore_error("checksum", &bad_checksum).contains("invalid recovery phrase"));
+
+        let twenty_four = format!("{} art", ["abandon"; 23].join(" "));
+        let wallet = restore(
+            &directory.path().join("ok"),
+            "restore password",
+            &twenty_four,
+        )
+        .unwrap();
+        assert_eq!(wallet.public_key(), Wallet::from_seed([0; 32]).public_key());
+    }
+
+    #[test]
+    fn a_tampered_wallet_file_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("wallet.json");
+        create(&path, "password1234").unwrap();
+        let original = fs::read(&path).unwrap();
+        let flip = |hex: &str| {
+            let first = if hex.starts_with('0') { "1" } else { "0" };
+            format!("{first}{}", &hex[1..])
+        };
+        type Tamper = fn(&mut WalletFile, &dyn Fn(&str) -> String);
+        let cases: [(&str, Tamper, &str); 9] = [
+            (
+                "version",
+                |file, _| file.version = 2,
+                "unsupported wallet version",
+            ),
+            (
+                "algorithm",
+                |file, _| file.algorithm = "aes-256-gcm".to_owned(),
+                "unsupported wallet encryption parameters",
+            ),
+            (
+                "kdf",
+                |file, _| file.kdf = "scrypt".to_owned(),
+                "unsupported wallet encryption parameters",
+            ),
+            (
+                "cheap kdf",
+                |file, _| file.kdf_iterations = MIN_KDF_ITERATIONS - 1,
+                "unsupported wallet KDF iteration count",
+            ),
+            (
+                "other valid kdf cost",
+                |file, _| file.kdf_iterations = KDF_ITERATIONS + 1,
+                "invalid wallet password or corrupted wallet",
+            ),
+            (
+                "public key",
+                |file, flip| file.public_key = flip(&file.public_key),
+                "invalid wallet password or corrupted wallet",
+            ),
+            (
+                "salt",
+                |file, flip| file.salt = flip(&file.salt),
+                "invalid wallet password or corrupted wallet",
+            ),
+            (
+                "nonce",
+                |file, flip| file.nonce = flip(&file.nonce),
+                "invalid wallet password or corrupted wallet",
+            ),
+            (
+                "ciphertext",
+                |file, flip| file.ciphertext = flip(&file.ciphertext),
+                "invalid wallet password or corrupted wallet",
+            ),
+        ];
+        for (name, change, expected) in cases {
+            let mut stored: WalletFile = serde_json::from_slice(&original).unwrap();
+            change(&mut stored, &flip);
+            fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+            let error = format!("{:#}", load(&path, "password1234").err().expect("refused"));
+            assert!(error.contains(expected), "{name}: {error}");
+        }
+        fs::write(&path, &original).unwrap();
+        assert!(load(&path, "password1234").is_ok());
+    }
+
+    #[test]
     fn hostile_kdf_cost_is_rejected_before_derivation() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("wallet.json");
