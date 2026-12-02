@@ -5,6 +5,32 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.34] - 2026-12-02
+
+### Added
+
+- drop the hedging copy and end the roadmap with trading
+- redesign the homepage and downloads around fair mining
+- restyle the link-preview card to match the new design
+- explain fairness as a plain ticket lottery
+
+### Fixed
+
+- drop the platform pick and restore the small-screen animation
+- render the release files at build time and revalidate pages
+- format negative amounts and test amount parsing and wallet encryption
+
+### Tests
+
+- pin the halving boundary and the full subsidy schedule
+- cover batch rejections, the ticket cap and ASERT known answers
+- cover header checks, timestamp bounds, size limits and known-answer hashes
+- cover ticket windows, winner inclusion and a reorg across a Ledger block
+- refuse wrong and malformed operator tokens on every management route
+- cover signed-candidate replacement and the full candidate pool
+- refuse a chain store that does not replay to its own metadata
+- refuse short recovery phrases and tampered wallet files
+
 ## [0.6.33] - 2026-11-30
 
 ### Added
