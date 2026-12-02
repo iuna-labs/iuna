@@ -3693,14 +3693,81 @@ mod tests {
     fn subsidy_respects_halvings_and_supply_cap() {
         assert_eq!(subsidy(0, GENESIS_REWARD).unwrap(), INITIAL_LEDGER_SUBSIDY);
         assert_eq!(
+            subsidy(LEDGER_HALVING_INTERVAL - 1, GENESIS_REWARD).unwrap(),
+            INITIAL_LEDGER_SUBSIDY
+        );
+        assert_eq!(
             subsidy(LEDGER_HALVING_INTERVAL, GENESIS_REWARD).unwrap(),
             INITIAL_LEDGER_SUBSIDY / 2
+        );
+        assert_eq!(
+            subsidy(32 * LEDGER_HALVING_INTERVAL - 1, GENESIS_REWARD).unwrap(),
+            2
+        );
+        assert_eq!(
+            subsidy(32 * LEDGER_HALVING_INTERVAL, GENESIS_REWARD).unwrap(),
+            1
         );
         assert_eq!(
             subsidy(33 * LEDGER_HALVING_INTERVAL, MAX_MONEY - 7).unwrap(),
             7
         );
         assert_eq!(subsidy(34 * LEDGER_HALVING_INTERVAL, MAX_MONEY).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_subsidy_schedule_issues_exactly_max_money() {
+        let mut minted = GENESIS_REWARD;
+        let mut ledger_blocks = 0;
+        let mut last_reward = 0;
+        loop {
+            let reward = subsidy(ledger_blocks, minted).unwrap();
+            if reward == 0 {
+                break;
+            }
+            minted = minted.checked_add(reward).unwrap();
+            ledger_blocks += 1;
+            last_reward = reward;
+        }
+        assert_eq!(minted, MAX_MONEY);
+        // 33 eras down to one unit, then one block that fills the rounding gap.
+        assert_eq!(ledger_blocks, 33 * LEDGER_HALVING_INTERVAL + 1);
+        assert_eq!(last_reward, 4_628_448);
+    }
+
+    #[test]
+    fn ledger_inclusion_pays_the_halved_subsidy_from_the_boundary_block() {
+        let (mut state, header, winner, _) = deadline_winner_fixture();
+        let sidecar = fallback_sidecar(&winner);
+        let block = HeartbeatBlock {
+            header: HeartbeatHeader {
+                candidate_hash: Some(sidecar.header.hash()),
+                ..header
+            },
+            tickets: Vec::new(),
+            sidecar: Some(sidecar),
+        };
+        state.minted = GENESIS_REWARD;
+        for (ledger_blocks, expected) in [
+            (LEDGER_HALVING_INTERVAL - 1, INITIAL_LEDGER_SUBSIDY),
+            (LEDGER_HALVING_INTERVAL, INITIAL_LEDGER_SUBSIDY / 2),
+        ] {
+            state.ledger_blocks = ledger_blocks;
+            let (after, payouts) = apply_ledger_stage(&state, &block).unwrap();
+            assert_eq!(payouts.subsidy, expected);
+            assert_eq!(after.ledger_blocks, ledger_blocks + 1);
+            assert_eq!(after.minted, GENESIS_REWARD + expected);
+            let owner = address_from_public_key(&winner.mining_public_key);
+            assert_eq!(
+                after
+                    .utxos
+                    .values()
+                    .filter(|output| output.owner == owner)
+                    .map(|output| output.value)
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+        }
     }
 
     #[test]
@@ -4056,8 +4123,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn deadline_winner_requires_the_exact_fallback_sidecar() {
+    /// A state at height 9 whose only ticket wins the lotteries of both tracked Heartbeats. The
+    /// older one has reached its deadline, so a block at height 10 must carry its empty fallback.
+    fn deadline_winner_fixture() -> (ConsensusState, HeartbeatHeader, Winner, Winner) {
         let mut tracked = ticket(MIN_TICKET_BUDGET, 2, 1);
         let deadline_heartbeat = Heartbeat {
             height: 7,
@@ -4113,19 +4181,11 @@ mod tests {
             post_state_root: ZERO_HASH,
             payout_commitment: ZERO_HASH,
         };
-        let missing = HeartbeatBlock {
-            header: header.clone(),
-            tickets: Vec::new(),
-            sidecar: None,
-        };
-        assert_eq!(
-            validate_sidecar_selection(&state, &missing),
-            Err(ConsensusError::Invalid(
-                "deadline winner requires a sidecar"
-            ))
-        );
+        (state, header, winner, younger_winner)
+    }
 
-        let sidecar_for = |winner: &Winner| Sidecar {
+    fn fallback_sidecar(winner: &Winner) -> Sidecar {
+        Sidecar {
             header: CandidateHeader {
                 version: PROTOCOL_VERSION,
                 lottery_heartbeat: winner.heartbeat,
@@ -4138,8 +4198,25 @@ mod tests {
                 signature: Vec::new(),
             },
             transactions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn deadline_winner_requires_the_exact_fallback_sidecar() {
+        let (state, header, winner, younger_winner) = deadline_winner_fixture();
+        let missing = HeartbeatBlock {
+            header: header.clone(),
+            tickets: Vec::new(),
+            sidecar: None,
         };
-        let younger_sidecar = sidecar_for(&younger_winner);
+        assert_eq!(
+            validate_sidecar_selection(&state, &missing),
+            Err(ConsensusError::Invalid(
+                "deadline winner requires a sidecar"
+            ))
+        );
+
+        let younger_sidecar = fallback_sidecar(&younger_winner);
         let mut younger_header = header.clone();
         younger_header.candidate_hash = Some(younger_sidecar.header.hash());
         let wrong_winner = HeartbeatBlock {
@@ -4154,7 +4231,7 @@ mod tests {
             ))
         );
 
-        let sidecar = sidecar_for(&winner);
+        let sidecar = fallback_sidecar(&winner);
         let mut included_header = header;
         included_header.candidate_hash = Some(sidecar.header.hash());
         let included = HeartbeatBlock {
