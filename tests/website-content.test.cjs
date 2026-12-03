@@ -14,6 +14,13 @@ function content(path) {
   return readFileSync(join(__dirname, '..', path), 'utf8');
 }
 
+test('the homepage says Heartbeat only once the two chains introduce it', () => {
+  const html = content('www/index.html');
+  const beforeChains = html.slice(html.indexOf('<body'), html.indexOf('<section id="how"'));
+  assert.doesNotMatch(beforeChains, /Heartbeat/);
+  assert.match(beforeChains, /<h3>A draw every minute\.<\/h3>/);
+});
+
 test('public protocol copy uses Heartbeat, Ledger, and expenditure vocabulary', () => {
   const combined = publicFiles.map(content).join('\n');
 
