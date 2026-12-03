@@ -35,7 +35,7 @@ use crate::{
             SharedConsensusNode,
         },
         consensus_ui_store::{
-            ConsensusUiStore, UiHeartbeat, UiLeaderboards, UiMetric, WalletRewards,
+            ConsensusUiStore, UiHeartbeat, UiLeaderboards, UiMetric, UiMiningSummary, WalletRewards,
         },
         consensus_wallet_store,
     },
@@ -120,8 +120,15 @@ pub struct OperatorStatus {
     pub heartbeat_mining_max_workers: usize,
     /// Cumulative nonces attempted by this node since process start.
     pub heartbeat_hashes: u64,
-    /// Active Proof-of-Expenditure weight owned by this node's wallet at the current height.
+    /// Proof-of-Expenditure weight owned by this node's wallet in the next Heartbeat's lottery.
     pub ledger_ticket_power: Option<u64>,
+    /// Proof-of-Expenditure weight of every ticket in the next Heartbeat's lottery. Each active
+    /// ticket wins a Heartbeat with probability weight / (10 × this total).
+    pub active_ticket_weight: u64,
+    /// The subsidy the next Ledger block pays its winner, before transaction fees.
+    pub next_ledger_reward: u64,
+    pub heartbeat_target_seconds: u64,
+    pub ledger_target_heartbeats: u64,
     pub ledger_mining_enabled: bool,
     pub ledger_last_ticket_height: Option<u64>,
     pub connected_peers: usize,
@@ -319,6 +326,20 @@ pub struct PublicWalletActivityView {
     pub pending: Vec<WalletActivityItem>,
     pub confirmed: Vec<WalletActivityItem>,
     pub next_before_height: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct WalletMiningSummaryQuery {
+    #[serde(default)]
+    pub window: PublicStatsWindow,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WalletMiningSummaryView {
+    pub public_key: String,
+    pub window: PublicStatsWindow,
+    #[serde(flatten)]
+    pub summary: UiMiningSummary,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -849,6 +870,7 @@ pub fn router(state: ConsensusHttpState) -> Router {
         .route("/api/peers", get(peers))
         .route("/api/wallet/activity", get(wallet_activity))
         .route("/api/wallet/utxos", get(wallet_utxos))
+        .route("/api/wallet/mining-summary", get(wallet_mining_summary))
         .route("/api/peer-targets", get(peer_targets))
         .route("/api/mining-ticket-quote", get(mining_ticket_quote))
         .merge(management)
@@ -1530,6 +1552,27 @@ async fn wallet_activity(
         pending,
         confirmed,
         next_before_height,
+    }))
+}
+
+/// What the node wallet earned by mining and spent on tickets over a window, from the projection.
+async fn wallet_mining_summary(
+    State(state): State<ConsensusHttpState>,
+    Query(query): Query<WalletMiningSummaryQuery>,
+) -> ApiResult<WalletMiningSummaryView> {
+    let public_key = hex(&unlocked_wallet(&state)?.public_key());
+    let store = state.ui_store.clone();
+    let heartbeats = query.window.heartbeats();
+    let key = public_key.clone();
+    let summary = tokio::task::spawn_blocking(move || store.mining_summary(&key, heartbeats))
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|summary| summary)
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")))?;
+    Ok(Json(WalletMiningSummaryView {
+        public_key,
+        window: query.window,
+        summary,
     }))
 }
 
@@ -2433,6 +2476,9 @@ async fn status(State(state): State<ConsensusHttpState>) -> Json<OperatorStatus>
         .then(|| TransferLimit::from_values(spendable_values).into());
     let ledger_ticket_power = unlocked
         .map(|wallet| local_ledger_ticket_power(node.chain().tip(), Some(wallet.public_key())));
+    let tip = node.chain().tip();
+    let active_ticket_weight = local_ledger_ticket_power(tip, None);
+    let next_ledger_reward = subsidy(tip.ledger_blocks, tip.minted).unwrap_or(0);
     let wallet_receive_address = unlocked.and_then(|wallet| {
         (0..crate::app::wallet_commands::WALLET_ADDRESS_SCAN_LIMIT)
             .map(|index| wallet.receive_address(index))
@@ -2467,6 +2513,10 @@ async fn status(State(state): State<ConsensusHttpState>) -> Json<OperatorStatus>
         heartbeat_mining_max_workers: max_mining_workers(),
         heartbeat_hashes: state.heartbeat_hashes.load(Ordering::Relaxed),
         ledger_ticket_power,
+        active_ticket_weight,
+        next_ledger_reward,
+        heartbeat_target_seconds: HEARTBEAT_TARGET_INTERVAL_SECS,
+        ledger_target_heartbeats: LEDGER_TARGET_INTERVAL_HEARTBEATS,
         ledger_mining_enabled: state.ledger_mining.load(Ordering::Relaxed),
         ledger_last_ticket_height: decode_ledger_ticket_height(
             state.ledger_last_ticket_height.load(Ordering::Relaxed),
@@ -2508,15 +2558,15 @@ fn p2p_settings_view(state: &ConsensusHttpState) -> P2pSettingsView {
     }
 }
 
+/// Ticket weight of `public_key`, or of every ticket with `None`, in the lottery of the next
+/// Heartbeat: the tip's own lottery is already decided by its hash.
 fn local_ledger_ticket_power(state: &ConsensusState, public_key: Option<PublicKey>) -> u64 {
-    let Some(public_key) = public_key else {
-        return 0;
-    };
+    let height = state.height.saturating_add(1);
     state
         .tickets
         .values()
-        .filter(|ticket| ticket.mining_public_key == public_key)
-        .filter_map(|ticket| ticket.weight_at(state.height))
+        .filter(|ticket| public_key.is_none_or(|key| ticket.mining_public_key == key))
+        .filter_map(|ticket| ticket.weight_at(height))
         .sum()
 }
 
@@ -3205,9 +3255,26 @@ mod tests {
             },
         );
 
+        // The tip's lottery is decided, so weight counts at the next height: a ticket whose last
+        // slot is the tip is left out, and one whose first slot is the next Heartbeat counts.
+        for (seed, included_height, duration) in [(4_u8, 3, 2), (5, 5, 10)] {
+            state.tickets.insert(
+                [seed; 32],
+                TrackedTicket {
+                    id: [seed; 32],
+                    included_height,
+                    budget: 4_000,
+                    duration,
+                    mining_public_key: [9; 32],
+                    lottery_seed: [seed; 32],
+                },
+            );
+        }
+
         assert_eq!(local_ledger_ticket_power(&state, Some([7; 32])), 10);
         assert_eq!(local_ledger_ticket_power(&state, Some([8; 32])), 20);
-        assert_eq!(local_ledger_ticket_power(&state, None), 0);
+        assert_eq!(local_ledger_ticket_power(&state, Some([9; 32])), 400);
+        assert_eq!(local_ledger_ticket_power(&state, None), 430);
     }
 
     #[test]
@@ -5319,6 +5386,71 @@ mod tests {
         assert!(confirmed.iter().any(|item| item["kind"] == "ledger_reward"
             && item["amount"] == detail["rewards"]["ledger"]["total"]));
         assert!(activity.get("utxos").is_none());
+
+        // The mining summary adds up what the chain itself says this wallet mined, won and spent.
+        let (mined, won, ticket_count, ticket_budget, ticket_fees) = {
+            let node = state.node.lock().await;
+            let chain = node.chain();
+            let own = wallet.public_key();
+            let mut totals = (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+            for block in chain.canonical_blocks() {
+                let parent = block
+                    .header
+                    .parent
+                    .and_then(|parent| chain.kept_state(&parent));
+                totals.0 += u64::from(block.header.miner_public_key == own);
+                totals.1 += u64::from(ledger_winner_public_key(block, parent) == Some(own));
+                for ticket in block
+                    .tickets
+                    .iter()
+                    .filter(|ticket| ticket.mining_public_key == own)
+                {
+                    totals.2 += 1;
+                    totals.3 += ticket.budget;
+                    totals.4 += parent
+                        .and_then(|parent| ticket_fee(&parent.utxos, ticket))
+                        .unwrap();
+                }
+            }
+            totals
+        };
+        let response = router(state.clone())
+            .oneshot(
+                Request::get("/api/wallet/mining-summary?window=all")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let summary: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(summary["window"], "all");
+        assert_eq!(summary["heartbeat_blocks"], mined);
+        assert_eq!(summary["ledger_wins"], won);
+        assert!(won >= 1);
+        assert_eq!(summary["tickets"], ticket_count);
+        assert!(ticket_count >= 1);
+        assert_eq!(summary["ticket_budget"], ticket_budget);
+        assert_eq!(summary["ticket_fees"], ticket_fees);
+        assert!(summary["heartbeat_rewards"].as_u64().unwrap() > 0);
+        assert!(
+            summary["ledger_rewards"].as_u64().unwrap()
+                >= detail["rewards"]["ledger"]["total"].as_u64().unwrap()
+        );
+
+        state.wallet.write().unwrap().unlocked = None;
+        let response = router(state.clone())
+            .oneshot(
+                Request::get("/api/wallet/mining-summary")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::LOCKED);
     }
 
     fn management_state(

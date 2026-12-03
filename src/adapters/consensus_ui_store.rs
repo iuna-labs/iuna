@@ -58,6 +58,16 @@ CREATE TABLE IF NOT EXISTS consensus_ui_heartbeats (
     heartbeat_reward INTEGER NOT NULL DEFAULT 0,
     ledger_reward INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS consensus_ui_tickets (
+    height INTEGER NOT NULL,
+    ticket_id TEXT NOT NULL,
+    mining_public_key TEXT NOT NULL,
+    budget INTEGER NOT NULL,
+    fee INTEGER NOT NULL,
+    PRIMARY KEY(height, ticket_id)
+);
+CREATE INDEX IF NOT EXISTS consensus_ui_tickets_by_key
+    ON consensus_ui_tickets(mining_public_key, height);
 "#;
 
 /// The browser draws at most 300 points per chart. A little extra source detail lets its
@@ -157,6 +167,25 @@ pub struct WalletRewards {
     pub ledger: u64,
 }
 
+/// What one mining key earned and spent within a window of projected Heartbeats. Ticket spend is
+/// counted at inclusion, though the budget pays out over the ticket's lifecycle.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct UiMiningSummary {
+    pub from_height: Option<u64>,
+    pub to_height: Option<u64>,
+    pub from_timestamp: Option<u64>,
+    pub to_timestamp: Option<u64>,
+    pub heartbeats: u64,
+    pub ledger_blocks: u64,
+    pub heartbeat_blocks: u64,
+    pub heartbeat_rewards: u64,
+    pub ledger_wins: u64,
+    pub ledger_rewards: u64,
+    pub tickets: u64,
+    pub ticket_budget: u64,
+    pub ticket_fees: u64,
+}
+
 /// One mining key's blocks and rewards within a leaderboard window.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct UiMinerRank {
@@ -188,11 +217,18 @@ impl ConsensusUiStore {
         let path = path.as_ref().to_path_buf();
         let connection = Connection::open(&path)
             .with_context(|| format!("opening UI database {}", path.display()))?;
+        // A database projected before the ticket table existed has no ticket rows for its blocks.
+        let had_ticket_table = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'consensus_ui_tickets')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
         connection
             .execute_batch(SCHEMA)
             .context("creating UI schema")?;
         let added_columns = migrate_schema(&connection)?;
-        discard_stale_rows(&connection, added_columns)?;
+        discard_stale_rows(&connection, added_columns || !had_ticket_table)?;
         Ok(Self { path })
     }
 
@@ -463,6 +499,61 @@ impl ConsensusUiStore {
         })
     }
 
+    /// What `public_key` earned by Heartbeat and Ledger mining and spent on tickets over the
+    /// newest `heartbeats` projected Heartbeats, or the whole chain with `None`. Genesis is left
+    /// out, as in the leaderboards: nobody mined it.
+    pub fn mining_summary(
+        &self,
+        public_key: &str,
+        heartbeats: Option<u64>,
+    ) -> Result<UiMiningSummary> {
+        self.with_connection(|connection| {
+            let tip = connection.query_row(
+                "SELECT MAX(height) FROM consensus_ui_heartbeats",
+                [],
+                |row| row.get::<_, Option<u64>>(0),
+            )?;
+            let Some(tip) = tip.filter(|tip| *tip > 0) else {
+                return Ok(UiMiningSummary::default());
+            };
+            let from = heartbeats
+                .map_or(0, |count| (tip + 1).saturating_sub(count))
+                .max(1);
+            let mut summary = connection.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(has_ledger_block), 0), \
+                 COALESCE(SUM(miner_public_key = ?2), 0), \
+                 COALESCE(SUM(CASE WHEN miner_public_key = ?2 THEN heartbeat_reward END), 0), \
+                 COALESCE(SUM(ledger_miner_public_key IS ?2), 0), \
+                 COALESCE(SUM(CASE WHEN ledger_miner_public_key IS ?2 THEN ledger_reward END), 0), \
+                 MIN(timestamp), MAX(timestamp) \
+                 FROM consensus_ui_heartbeats WHERE height >= ?1",
+                params![from, public_key],
+                |row| {
+                    Ok(UiMiningSummary {
+                        from_height: Some(from),
+                        to_height: Some(tip),
+                        heartbeats: row.get(0)?,
+                        ledger_blocks: row.get(1)?,
+                        heartbeat_blocks: row.get(2)?,
+                        heartbeat_rewards: row.get(3)?,
+                        ledger_wins: row.get(4)?,
+                        ledger_rewards: row.get(5)?,
+                        from_timestamp: row.get(6)?,
+                        to_timestamp: row.get(7)?,
+                        ..UiMiningSummary::default()
+                    })
+                },
+            )?;
+            (summary.tickets, summary.ticket_budget, summary.ticket_fees) = connection.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(budget), 0), COALESCE(SUM(fee), 0) \
+                 FROM consensus_ui_tickets WHERE mining_public_key = ?2 AND height >= ?1",
+                params![from, public_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            Ok(summary)
+        })
+    }
+
     pub fn metrics(&self, limit: Option<usize>) -> Result<Vec<UiMetric>> {
         self.metric_rows(limit, MAX_METRIC_ROWS)
     }
@@ -502,6 +593,7 @@ impl ConsensusUiStore {
             let transaction = connection.transaction().context("starting UI clear")?;
             transaction.execute("DELETE FROM consensus_ui_heartbeats", [])?;
             transaction.execute("DELETE FROM consensus_ui_block_details", [])?;
+            transaction.execute("DELETE FROM consensus_ui_tickets", [])?;
             transaction.execute("DELETE FROM consensus_ui_status", [])?;
             transaction.commit().context("committing UI clear")
         })
@@ -533,6 +625,7 @@ pub struct ProjectionBatch {
 
 struct ProjectionRow {
     detail_json: String,
+    tickets: Vec<ProjectedTicket>,
     block_hash: String,
     parent_hash: Option<String>,
     height: u64,
@@ -556,6 +649,14 @@ struct ProjectionRow {
     ledger_blocks: u64,
     active_tickets: usize,
     ticket_weight: u64,
+}
+
+struct ProjectedTicket {
+    id: String,
+    mining_public_key: String,
+    budget: u64,
+    /// Zero when the inputs' values are unknown, which only the genesis block could cause.
+    fee: u64,
 }
 
 fn prepare_projection(transaction: &Transaction<'_>, chain: &Chain) -> Result<ProjectionBatch> {
@@ -640,8 +741,19 @@ fn prepare_projection(transaction: &Transaction<'_>, chain: &Chain) -> Result<Pr
         let (active_tickets, ticket_weight) = active_ticket_metrics(&state, height)?;
         let detail = block_detail_view(block, parent.as_deref())
             .with_context(|| format!("building detail of Heartbeat {height}"))?;
+        let tickets = detail
+            .tickets
+            .iter()
+            .map(|ticket| ProjectedTicket {
+                id: ticket.id.clone(),
+                mining_public_key: ticket.mining_public_key.clone(),
+                budget: ticket.budget,
+                fee: ticket.fee.unwrap_or(0),
+            })
+            .collect();
         rows.push(ProjectionRow {
             detail_json: serde_json::to_string(&detail).context("serializing block detail")?,
+            tickets,
             block_hash: hex(&block.hash()),
             parent_hash: block.header.parent.map(|hash| hex(&hash)),
             height,
@@ -695,9 +807,14 @@ fn apply_projection(transaction: &Transaction<'_>, batch: &ProjectionBatch) -> R
             "DELETE FROM consensus_ui_block_details WHERE height > ?1",
             [height],
         )?;
+        transaction.execute(
+            "DELETE FROM consensus_ui_tickets WHERE height > ?1",
+            [height],
+        )?;
     } else {
         transaction.execute("DELETE FROM consensus_ui_heartbeats", [])?;
         transaction.execute("DELETE FROM consensus_ui_block_details", [])?;
+        transaction.execute("DELETE FROM consensus_ui_tickets", [])?;
     }
     for row in &batch.rows {
         transaction
@@ -707,6 +824,21 @@ fn apply_projection(transaction: &Transaction<'_>, batch: &ProjectionBatch) -> R
                 params![row.height, row.block_hash, row.detail_json],
             )
             .context("persisting block detail")?;
+        for ticket in &row.tickets {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO consensus_ui_tickets(height, ticket_id, \
+                     mining_public_key, budget, fee) VALUES(?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        row.height,
+                        ticket.id,
+                        ticket.mining_public_key,
+                        ticket.budget,
+                        ticket.fee
+                    ],
+                )
+                .context("persisting ticket purchase")?;
+        }
         transaction
             .execute(
                 "INSERT INTO consensus_ui_heartbeats(height, block_hash, parent_hash, timestamp, \
@@ -917,6 +1049,7 @@ fn discard_stale_rows(connection: &Connection, added_columns: bool) -> Result<()
         )?;
     if stale {
         connection.execute("DELETE FROM consensus_ui_heartbeats", [])?;
+        connection.execute("DELETE FROM consensus_ui_tickets", [])?;
     }
     Ok(())
 }
@@ -1016,6 +1149,74 @@ mod tests {
         let older = store.wallet_rewards_before(&miner, Some(3), 2).unwrap();
         assert_eq!(older.len(), 1);
         assert!(older.contains_key(&hex(&blocks[1].hash())));
+    }
+
+    #[test]
+    fn mining_summary_counts_one_key_within_the_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui.sqlite3");
+        let store = ConsensusUiStore::open(&path).unwrap();
+        assert_eq!(
+            store.mining_summary(&hex(&[92; 32]), None).unwrap(),
+            UiMiningSummary::default()
+        );
+        let mut chain = Chain::from_genesis().unwrap();
+        for (height, miner) in [(1, 92), (2, 93), (3, 92)] {
+            let timestamp =
+                chain_params().genesis_timestamp + height * HEARTBEAT_TARGET_INTERVAL_SECS;
+            let block = mine_child(chain.tip(), timestamp, [miner; 32], Vec::new(), None)
+                .unwrap()
+                .0;
+            assert!(chain.submit(block, timestamp).unwrap());
+        }
+        store.project(&chain).unwrap();
+        let miner = hex(&[92; 32]);
+        // Without tickets or transactions a Heartbeat pays nothing, and ticket purchases need a
+        // funded key, so the rows get their amounts here: the summary only reads the projection.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "UPDATE consensus_ui_heartbeats SET heartbeat_reward = height * 10;
+                 INSERT INTO consensus_ui_tickets VALUES (1, 'a', '{miner}', 500, 2);
+                 INSERT INTO consensus_ui_tickets VALUES (3, 'b', '{miner}', 700, 3);
+                 INSERT INTO consensus_ui_tickets VALUES (3, 'c', 'other', 900, 4);"
+            ))
+            .unwrap();
+
+        let all = store.mining_summary(&miner, None).unwrap();
+        assert_eq!((all.from_height, all.to_height), (Some(1), Some(3)));
+        assert_eq!((all.heartbeats, all.heartbeat_blocks), (3, 2));
+        assert_eq!(all.heartbeat_rewards, 40);
+        assert_eq!((all.ledger_wins, all.ledger_rewards), (0, 0));
+        assert_eq!(
+            (all.tickets, all.ticket_budget, all.ticket_fees),
+            (2, 1_200, 5)
+        );
+
+        let newest = store.mining_summary(&miner, Some(1)).unwrap();
+        assert_eq!((newest.from_height, newest.heartbeats), (Some(3), 1));
+        assert_eq!(newest.heartbeat_blocks, 1);
+        assert_eq!(newest.heartbeat_rewards, 30);
+        assert_eq!((newest.tickets, newest.ticket_budget), (1, 700));
+    }
+
+    #[test]
+    fn a_projection_from_before_the_ticket_table_is_rebuilt() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui.sqlite3");
+        let store = ConsensusUiStore::open(&path).unwrap();
+        store.project(&Chain::from_genesis().unwrap()).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "DROP INDEX consensus_ui_tickets_by_key; DROP TABLE consensus_ui_tickets;",
+            )
+            .unwrap();
+
+        let reopened = ConsensusUiStore::open(&path).unwrap();
+        assert!(reopened.heartbeats_before(None, 10).unwrap().is_empty());
+        reopened.project(&Chain::from_genesis().unwrap()).unwrap();
+        assert_eq!(reopened.heartbeats_before(None, 10).unwrap().len(), 1);
     }
 
     #[test]

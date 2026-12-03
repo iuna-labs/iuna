@@ -342,7 +342,15 @@ test('node UI avoids Array.prototype.at for older QtWebEngine browsers', () => {
 
 test('mining explains and meters both kinds of mining power', () => {
   const { app } = nodeApp();
-  app.status = { ledger_ticket_power: 25_000_000 };
+  app.status = {
+    ledger_ticket_power: 25_000_000,
+    active_ticket_weight: 100_000_000,
+    next_ledger_reward: 5_000_000_000,
+    ledger_target_heartbeats: 10,
+    heartbeat_target_seconds: 60,
+    heartbeat_mining_enabled: true,
+    target: '0000003fffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+  };
   app.heartbeats = [
     { height: 2, timestamp: 1060, interval_seconds: 60, ticket_weight: 25_000_000 },
     { height: 1, timestamp: 1000, interval_seconds: 60, ticket_weight: 10_000_000 },
@@ -357,21 +365,38 @@ test('mining explains and meters both kinds of mining power', () => {
   assert.ok(app.powHashrateShare() > 50 && app.powHashrateShare() < 60);
   assert.equal(app.ledgerPower(), 25_000_000);
   assert.equal(app.ledgerPowerLabel(), '0.25 IUNA / Heartbeat');
-  assert.equal(app.ledgerPowerScaleMax(), 50_000_000);
-  assert.equal(app.ledgerPowerShare(), 50);
+  // A quarter of all weight wins a quarter of the one-in-ten Heartbeats that carry a Ledger block.
+  assert.equal(app.ledgerWeightShare(), 0.25);
+  assert.equal(app.percentLabel(app.ledgerWinChance()), '2.5%');
+  assert.equal(app.ledgerExpectedWaitLabel(), '40 Heartbeats · ≈ 40 min');
+  // 50 IUNA per Ledger block over 1 IUNA of weight per Heartbeat: 5 IUNA back per IUNA spent.
+  assert.equal(app.ledgerReturnLabel(), '5.00 IUNA per IUNA');
+  assert.equal(app.ledgerReturnState(), 'positive');
+  // 2^32 hashes per Heartbeat at this target, found once a minute by the network.
+  assert.equal(app.powWorkPerHeartbeat(), 67_108_864);
+  assert.equal(app.hashrateLabel(app.powNetworkHashrate()), '1.12 MH/s');
+  assert.equal(app.powShareLabel(), '100%');
+  assert.equal(app.powExpectedWaitLabel(), '≈ 59 s');
+  app.status = { ...app.status, ledger_ticket_power: 0, active_ticket_weight: 0 };
+  assert.equal(app.ledgerExpectedWaitLabel(), 'No active tickets');
+  assert.equal(app.ledgerReturnLabel(), 'No competition');
+  app.status = { ...app.status, heartbeat_mining_enabled: false };
   app.sampleLocalHashrate({ heartbeat_mining_enabled: false, heartbeat_hashes: 5_601_000 }, 7_000);
   assert.equal(app.powHashrateLabel(), '0 H/s');
 
   const html = content('www/node.html');
   for (const copy of [
     '>Hashrate<',
-    "This node's active ticket power",
+    "This node's share of active ticket weight",
+    'Chance per Heartbeat',
+    'Expected return',
+    'Expected time to a Heartbeat',
     'CPU workers try hashes',
   ]) assert.match(html, new RegExp(copy));
   assert.match(html, /class="mining-meter"/);
   assert.match(html, /class="mining-meter ledger"/);
   assert.match(html, /\.info-popover \{[^}]*letter-spacing: normal; text-transform: none;/);
-  assert.equal(html.match(/class="info-details" @click\.outside="\$el\.open = false"/g)?.length, 2);
+  assert.equal(html.match(/class="info-details" @click\.outside="\$el\.open = false"/g)?.length, 9);
 });
 
 test('node UI converts IUNA amounts at consensus precision', () => {

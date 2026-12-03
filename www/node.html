@@ -337,6 +337,16 @@
     .mining-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
     .mining-form label { min-width: 0; }
     .mining-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 16px; }
+    .mining-stat-wide { grid-column: 1 / -1; }
+    .stat-value.positive { color: var(--positive); }
+    .stat-value.negative { color: var(--danger-text); }
+    .mining-results { margin-top: 16px; }
+    .results-title { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; color: var(--text); font-size: 13px; font-weight: 600; }
+    .mining-results > .panel-head { flex-wrap: wrap; gap: 8px 16px; }
+    .mining-results-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+    .mining-results-grid .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .mining-results-grid section:last-child { grid-column: 1 / -1; }
+    .mining-results-grid section:last-child .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .mining-runtime { display: flex; align-items: center; gap: 9px; margin: auto -16px -16px; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); padding: 9px 16px; background: var(--panel-2); color: var(--muted); font-size: 12.5px; }
     .mining-runtime-dot { width: 7px; height: 7px; flex: 0 0 auto; background: var(--muted-2); }
     .mining-runtime.active { color: var(--text); }
@@ -559,7 +569,7 @@
     .tx-modal-empty { border: 1px dashed var(--line-strong); border-radius: var(--radius); padding: 10px 12px; color: var(--muted-2); font-size: 13px; }
 
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; scroll-behavior: auto !important; } }
-    @media (max-width: 1180px) { .status-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wallet-layout, .mining-grid, .block-detail-layout { grid-template-columns: 1fr; } .mining-intro { min-height: 0; } }
+    @media (max-width: 1180px) { .status-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wallet-layout, .mining-grid, .mining-results-grid, .block-detail-layout { grid-template-columns: 1fr; } .mining-intro { min-height: 0; } }
     @media (max-width: 1000px) {
       /* The tab bar keeps only its icons; labels stay readable to assistive technology. */
       .status-optional { display: none; }
@@ -573,7 +583,7 @@
       .content > section { padding: 18px 20px 0; }
       .setup-grid { grid-template-columns: 1fr; }
     }
-    @media (max-width: 760px) { .wallet-top { grid-template-columns: minmax(0, 1fr); } .wallet-layout { max-height: none; } .wallet-activity-panel .activity-scroll, .wallet-activity-panel .pane-list { max-height: 560px; } .send-form > label { grid-template-columns: 120px minmax(0, 1fr); } .utxo-flow { grid-template-columns: 1fr; } .utxo-arrow { min-height: 28px; transform: rotate(90deg); } .tx-modal-head { align-items: stretch; } .mining-form, .mining-stats, .send-form, .confirm-facts { grid-template-columns: 1fr; } .metrics-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .chain-block { flex-basis: 112px; } .metric-row { grid-template-columns: 1fr 70px; } .metric-row .bar { grid-column: 1 / -1; grid-row: 2; } .settings-row { grid-template-columns: 1fr; } }
+    @media (max-width: 760px) { .wallet-top { grid-template-columns: minmax(0, 1fr); } .wallet-layout { max-height: none; } .wallet-activity-panel .activity-scroll, .wallet-activity-panel .pane-list { max-height: 560px; } .send-form > label { grid-template-columns: 120px minmax(0, 1fr); } .utxo-flow { grid-template-columns: 1fr; } .utxo-arrow { min-height: 28px; transform: rotate(90deg); } .tx-modal-head { align-items: stretch; } .mining-form, .mining-stats, .send-form, .confirm-facts, .mining-results-grid .grid, .mining-results-grid section:last-child .grid { grid-template-columns: 1fr; } .metrics-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .chain-block { flex-basis: 112px; } .metric-row { grid-template-columns: 1fr 70px; } .metric-row .bar { grid-column: 1 / -1; grid-row: 2; } .settings-row { grid-template-columns: 1fr; } }
     @media (max-width: 480px) { .status-tiles { grid-template-columns: 1fr; } }
     @media (max-width: 650px) {
       .brand { padding: 0 12px; }
@@ -765,6 +775,9 @@
             <div class="grid mining-stats">
               <div class="stat"><div class="stat-label">Height</div><div class="stat-value" x-text="status.heartbeat_height ?? 0"></div></div>
               <div class="stat"><div class="stat-label">Difficulty</div><div class="stat-value" x-text="difficultyLabel()"></div></div>
+              <div class="stat"><div class="stat-label title-with-pill">Network hashrate <details class="info-details" @click.outside="$el.open = false"><summary aria-label="How is the network hashrate estimated?">i</summary><div class="info-popover">Estimated from the current difficulty: one Heartbeat takes 2<sup>256</sup> / (target + 1) hashes on average, and difficulty adjusts so the network finds one per target interval. It lags real changes in hashrate.</div></details></div><div class="stat-value" x-text="powNetworkHashrate() == null ? '…' : `≈ ${hashrateLabel(powNetworkHashrate())}`"></div></div>
+              <div class="stat"><div class="stat-label">Your share</div><div class="stat-value" x-text="powShareLabel()"></div></div>
+              <div class="stat mining-stat-wide"><div class="stat-label title-with-pill">Expected time to a Heartbeat <details class="info-details" @click.outside="$el.open = false"><summary aria-label="What does the expected time mean?">i</summary><div class="info-popover">The average time this node's hashrate needs to find a Heartbeat at the current difficulty. Finding one is random: half the time it takes less than 70% of this, and it can take much longer.</div></details></div><div class="stat-value" x-text="powExpectedWaitLabel()"></div></div>
             </div>
             <div class="mining-runtime" :class="{active: status.heartbeat_mining_enabled}" role="status"><span class="mining-runtime-dot" aria-hidden="true"></span><span x-text="mining.message"></span></div>
           </article>
@@ -772,9 +785,15 @@
             <div class="panel-head"><div class="title-with-pill"><h2>Ledger mining</h2><span class="pane-tag">Proof of Expenditure</span></div><label class="toggle-switch" :class="{active: status.ledger_mining_enabled}"><input type="checkbox" :checked="status.ledger_mining_enabled" @change="setLedgerMining($event.target.checked)" :disabled="ticket.continuousBusy || !canManage()"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span x-text="status.ledger_mining_enabled ? 'Continuous' : 'Manual'"></span></label></div>
             <p class="mining-intro">A ticket spreads its budget over its duration. More active IUNA per Heartbeat from this node means more weight in the Ledger lottery.</p>
             <div class="mining-meter ledger" :class="{active: ledgerPower() > 0}" role="img" :aria-label="ledgerPowerAriaLabel()">
-              <div class="mining-meter-head"><span class="mining-meter-label">This node's active ticket power</span><strong class="mining-meter-value" x-text="ledgerPowerLabel()"></strong></div>
-              <div class="mining-meter-track"><span class="mining-meter-fill" :style="`width:${ledgerPowerShare()}%`"></span></div>
-              <div class="mining-meter-scale"><span>0 IUNA / Heartbeat</span><span><span x-text="amountLabel(ledgerPowerScaleMax())"></span> IUNA / Heartbeat</span></div>
+              <div class="mining-meter-head"><span class="mining-meter-label">This node's share of active ticket weight</span><strong class="mining-meter-value" x-text="percentLabel(ledgerWeightShare())"></strong></div>
+              <div class="mining-meter-track"><span class="mining-meter-fill" :style="`width:${Math.min(100, ledgerWeightShare() * 100)}%`"></span></div>
+              <div class="mining-meter-scale"><span>This node <span x-text="ledgerPowerLabel()"></span></span><span>All tickets <span x-text="ledgerTotalWeightLabel()"></span></span></div>
+            </div>
+            <div class="grid mining-stats mining-odds">
+              <div class="stat"><div class="stat-label title-with-pill">Chance per Heartbeat <details class="info-details" @click.outside="$el.open = false"><summary aria-label="How is the chance per Heartbeat calculated?">i</summary><div class="info-popover">Each active ticket wins a Heartbeat with probability weight / (10 × total weight). Together all tickets win about one Heartbeat in ten, and this node's tickets win its share of that.</div></details></div><div class="stat-value" x-text="percentLabel(ledgerWinChance())"></div></div>
+              <div class="stat"><div class="stat-label">Expected wait</div><div class="stat-value" x-text="ledgerExpectedWaitLabel()"></div></div>
+              <div class="stat"><div class="stat-label">Next Ledger reward</div><div class="stat-value"><span x-text="amountLabel(status.next_ledger_reward)"></span> IUNA</div></div>
+              <div class="stat"><div class="stat-label title-with-pill">Expected return <details class="info-details" @click.outside="$el.open = false"><summary aria-label="How is the expected return calculated?">i</summary><div class="info-popover">A ticket pays its weight once per active Heartbeat, and each of those IUNA wins next reward / (10 × total weight) on average. Above 1 the lottery pays out more than tickets cost; adding weight lowers it for everyone. Ticket fees, Ledger transaction fees and Heartbeat rewards from your own tickets are left out.</div></details></div><div class="stat-value" :class="ledgerReturnState()" x-text="ledgerReturnLabel()"></div></div>
             </div>
             <div class="mining-mode" x-show="!status.ledger_mining_enabled">
               <form class="form-row mining-form" @submit.prevent="submitTicket">
@@ -800,6 +819,45 @@
             <div class="mining-runtime" :class="{active: status.ledger_mining_enabled}" role="status"><span class="mining-runtime-dot" aria-hidden="true"></span><span x-text="ledgerMiningMessage()"></span></div>
           </article>
         </div>
+        <article class="panel mining-results" x-show="status.wallet_unlocked">
+          <div class="panel-head"><div class="title-with-pill"><h2>Results</h2><span class="pane-tag" x-text="miningSummaryRangeLabel() || 'Earned and spent by this wallet'"></span></div>
+            <div class="segmented" role="group" aria-label="Results window">
+              <button type="button" :class="{active: miningSummaryWindow === 'hour'}" @click="setMiningSummaryWindow('hour')">Hour</button>
+              <button type="button" :class="{active: miningSummaryWindow === 'day'}" @click="setMiningSummaryWindow('day')">Day</button>
+              <button type="button" :class="{active: miningSummaryWindow === 'week'}" @click="setMiningSummaryWindow('week')">Week</button>
+              <button type="button" :class="{active: miningSummaryWindow === 'all'}" @click="setMiningSummaryWindow('all')">All</button>
+            </div>
+          </div>
+          <div class="detail-loading" x-show="!miningSummary">Loading results…</div>
+          <div class="mining-results-grid" x-show="miningSummary">
+            <section aria-labelledby="results-pow-title">
+              <h3 class="results-title" id="results-pow-title">Heartbeat mining <span class="pane-tag">Proof of Work</span></h3>
+              <div class="grid">
+                <div class="stat"><div class="stat-label">Heartbeats found</div><div class="stat-value" x-text="miningShareLabel(miningSummary?.heartbeat_blocks, miningSummary?.heartbeats)"></div></div>
+                <div class="stat"><div class="stat-label title-with-pill">Earned <details class="info-details" @click.outside="$el.open = false"><summary aria-label="Where do Heartbeat rewards come from?">i</summary><div class="info-popover">A Heartbeat pays its miner a share of Ledger transaction fees, the inclusion fees of the tickets it includes, and the part of every active ticket's budget that is spent in it. Electricity and hardware costs are not known to the node.</div></details></div><div class="stat-value positive"><span x-text="signedAmountLabel(miningSummary?.heartbeat_rewards)"></span> IUNA</div></div>
+              </div>
+            </section>
+            <section aria-labelledby="results-poe-title">
+              <h3 class="results-title" id="results-poe-title">Ledger mining <span class="pane-tag">Proof of Expenditure</span></h3>
+              <div class="grid">
+                <div class="stat"><div class="stat-label">Tickets bought</div><div class="stat-value" x-text="miningSummary?.tickets ?? 0"></div></div>
+                <div class="stat"><div class="stat-label title-with-pill">Spent <details class="info-details" @click.outside="$el.open = false"><summary aria-label="What counts as spent?">i</summary><div class="info-popover">The budget and inclusion fee of every ticket of this wallet included in the window, counted in full at inclusion even though the budget pays out over the ticket's lifetime.</div></details></div><div class="stat-value negative"><span x-text="signedAmountLabel(-miningSpent())"></span> IUNA</div><div class="muted">Budget <span x-text="amountLabel(miningSummary?.ticket_budget)"></span> · fees <span x-text="amountLabel(miningSummary?.ticket_fees)"></span></div></div>
+                <div class="stat"><div class="stat-label">Ledger blocks won</div><div class="stat-value" x-text="miningShareLabel(miningSummary?.ledger_wins, miningSummary?.ledger_blocks)"></div></div>
+                <div class="stat"><div class="stat-label">Earned</div><div class="stat-value positive"><span x-text="signedAmountLabel(miningSummary?.ledger_rewards)"></span> IUNA</div></div>
+                <div class="stat"><div class="stat-label">Net</div><div class="stat-value" :class="miningLedgerNet() < 0 ? 'negative' : 'positive'"><span x-text="signedAmountLabel(miningLedgerNet())"></span> IUNA</div></div>
+                <div class="stat"><div class="stat-label">Return</div><div class="stat-value" x-text="miningLedgerReturnLabel()"></div></div>
+              </div>
+            </section>
+            <section aria-labelledby="results-total-title">
+              <h3 class="results-title" id="results-total-title">Total</h3>
+              <div class="grid">
+                <div class="stat"><div class="stat-label">Earned</div><div class="stat-value positive"><span x-text="signedAmountLabel(Number(miningSummary?.heartbeat_rewards || 0) + Number(miningSummary?.ledger_rewards || 0))"></span> IUNA</div></div>
+                <div class="stat"><div class="stat-label">Spent</div><div class="stat-value negative"><span x-text="signedAmountLabel(-miningSpent())"></span> IUNA</div></div>
+                <div class="stat"><div class="stat-label title-with-pill">Net <details class="info-details" @click.outside="$el.open = false"><summary aria-label="Why can Heartbeat rewards include my own spend?">i</summary><div class="info-popover">If this node mines Heartbeats while its tickets are active, part of its own ticket budgets comes back as Heartbeat rewards. The total counts both sides, so that part cancels out.</div></details></div><div class="stat-value" :class="miningTotalNet() < 0 ? 'negative' : 'positive'"><span x-text="signedAmountLabel(miningTotalNet())"></span> IUNA</div></div>
+              </div>
+            </section>
+          </div>
+        </article>
         <div class="notice" x-show="status.network && !browserCanManage()" style="margin-top:16px">Mining controls are read-only in this browser.</div>
       </section>
 

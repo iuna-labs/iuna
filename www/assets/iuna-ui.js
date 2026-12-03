@@ -95,6 +95,15 @@ window.iunaApp = function iunaApp() {
       } catch {}
       return 100;
     })(),
+    miningSummary: null,
+    miningSummaryBusy: false,
+    miningSummaryWindow: (() => {
+      try {
+        const stored = localStorage.getItem("iunaMiningWindow");
+        if (["hour", "day", "week", "all"].includes(stored)) return stored;
+      } catch {}
+      return "day";
+    })(),
     chainView: "ledger",
     heartbeatPage: { limit: 100, busy: false, hasMore: true },
     selectedTransaction: null,
@@ -207,6 +216,7 @@ window.iunaApp = function iunaApp() {
       if (window.location.hash !== `#${tab}`) window.location.hash = tab;
       if (changed && (tab === "wallet" || tab === "dashboard")) this.refresh(true);
       if (changed && tab === "metrics") this.refreshMetrics();
+      if (changed && tab === "mining") this.refreshMiningSummary(true);
       if (changed && tab === "chain") {
         this.chainDefaultSelectionPending = true;
         this.selectDefaultChainBlock();
@@ -794,6 +804,12 @@ window.iunaApp = function iunaApp() {
         if (!this.mining.busy) this.mining.workers = Number(status.heartbeat_mining_workers || 1);
         void this.reconcileSelectedTransaction();
         if (this.tab === "metrics") await this.refreshMetrics(true);
+        if (!status.wallet_unlocked || this.miningSummary?.public_key !== status.wallet_public_key) {
+          this.miningSummary = null;
+        }
+        if (this.tab === "mining" && Number(this.miningSummary?.to_height) !== Number(status.heartbeat_height)) {
+          await this.refreshMiningSummary(true);
+        }
         if (status.wallet_public_key && this.tab === "wallet") {
           const activity = await this.getJson("/api/wallet/activity").catch(() => null);
           if (activity) this.applyActivityPage(activity, false);
@@ -1855,16 +1871,194 @@ window.iunaApp = function iunaApp() {
       return `${this.amountLabel(this.ledgerPower())} IUNA / Heartbeat`;
     },
 
-    ledgerPowerScaleMax() {
-      return this.niceMeterMaximum(this.ledgerPower(), 1_000_000);
+    // Every active ticket, this node's included. The node's own weight is never above it, but the
+    // two come from separate reads, so the share is clamped.
+    ledgerTotalWeight() {
+      return Math.max(this.ledgerPower(), Number(this.status.active_ticket_weight || 0));
     },
 
-    ledgerPowerShare() {
-      return Math.min(100, (this.ledgerPower() / this.ledgerPowerScaleMax()) * 100);
+    ledgerTotalWeightLabel() {
+      return `${this.amountLabel(this.ledgerTotalWeight())} IUNA / Heartbeat`;
+    },
+
+    ledgerWeightShare() {
+      const total = this.ledgerTotalWeight();
+      return total > 0 ? this.ledgerPower() / total : 0;
+    },
+
+    ledgerTargetHeartbeats() {
+      return Math.max(1, Number(this.status.ledger_target_heartbeats || 10));
+    },
+
+    // A ticket wins a Heartbeat with probability weight / (10 × total weight), so all tickets
+    // together win about one Heartbeat in ten and this node's tickets its share of that.
+    ledgerWinChance() {
+      return this.ledgerWeightShare() / this.ledgerTargetHeartbeats();
+    },
+
+    ledgerExpectedWaitLabel() {
+      const chance = this.ledgerWinChance();
+      if (!(chance > 0)) return "No active tickets";
+      return this.expectedHeartbeatsLabel(1 / chance);
+    },
+
+    // Expected Ledger subsidy back per IUNA of ticket weight: weight pays out one IUNA per
+    // Heartbeat and wins reward × weight / (10 × total). Ticket fees, Ledger transaction fees and
+    // the Heartbeat rebate of a node that also mines Heartbeats are left out.
+    ledgerReturnPerIuna() {
+      const total = this.ledgerTotalWeight();
+      if (!(total > 0)) return null;
+      return Number(this.status.next_ledger_reward || 0) / (this.ledgerTargetHeartbeats() * total);
+    },
+
+    ledgerReturnLabel() {
+      const value = this.ledgerReturnPerIuna();
+      return value == null ? "No competition" : `${this.ratioLabel(value)} IUNA per IUNA`;
+    },
+
+    ledgerReturnState() {
+      const value = this.ledgerReturnPerIuna();
+      if (value == null) return "";
+      return value >= 1 ? "positive" : "negative";
     },
 
     ledgerPowerAriaLabel() {
-      return `This node's active ticket power ${this.ledgerPowerLabel()}`;
+      return `This node's active ticket power ${this.ledgerPowerLabel()}, ${this.percentLabel(this.ledgerWeightShare())} of all active ticket weight`;
+    },
+
+    // Expected nonces to find one Heartbeat at the tip target: 2^256 / (target + 1).
+    powWorkPerHeartbeat() {
+      const target = this.status.target;
+      if (typeof target !== "string" || !/^[0-9a-f]{1,64}$/i.test(target)) return null;
+      return Number((1n << 256n) / (BigInt(`0x${target}`) + 1n));
+    },
+
+    // Difficulty retargets towards the target interval, so the network finds one Heartbeat's
+    // work per interval on average.
+    powNetworkHashrate() {
+      const work = this.powWorkPerHeartbeat();
+      const seconds = Number(this.status.heartbeat_target_seconds || 0);
+      return work == null || !(seconds > 0) ? null : work / seconds;
+    },
+
+    powShare() {
+      const network = this.powNetworkHashrate();
+      const local = this.powHashrate();
+      if (!(network > 0) || local == null) return null;
+      return Math.min(1, local / network);
+    },
+
+    powShareLabel() {
+      const share = this.powShare();
+      return share == null ? "—" : this.percentLabel(share);
+    },
+
+    powExpectedWaitLabel() {
+      const work = this.powWorkPerHeartbeat();
+      const local = this.powHashrate();
+      if (!this.status.heartbeat_mining_enabled) return "Mining is off";
+      if (work == null || local == null) return "Measuring…";
+      if (!(local > 0)) return "—";
+      return this.approxDurationLabel(work / local);
+    },
+
+    expectedHeartbeatsLabel(heartbeats) {
+      const count = Math.max(1, Math.round(heartbeats));
+      const seconds = count * Number(this.status.heartbeat_target_seconds || 0);
+      const label = `${count.toLocaleString("en-US")} Heartbeat${count === 1 ? "" : "s"}`;
+      return seconds > 0 ? `${label} · ${this.approxDurationLabel(seconds)}` : label;
+    },
+
+    approxDurationLabel(seconds) {
+      const value = Number(seconds);
+      if (!Number.isFinite(value) || value < 0) return "—";
+      if (value < 1) return "< 1 s";
+      const units = [["y", 31_536_000], ["d", 86_400], ["h", 3_600], ["min", 60], ["s", 1]];
+      const index = units.findIndex(([, size]) => value >= size);
+      const [unit, size] = units[index];
+      const whole = Math.floor(value / size);
+      const next = units[index + 1];
+      const rest = next && whole < 10 ? Math.floor((value - whole * size) / next[1]) : 0;
+      if (whole > 999 && unit === "y") return "> 999 y";
+      return `≈ ${whole} ${unit}${rest ? ` ${rest} ${next[0]}` : ""}`;
+    },
+
+    percentLabel(fraction) {
+      const value = Number(fraction) * 100;
+      if (!Number.isFinite(value) || value <= 0) return "0%";
+      if (value < 0.01) return "< 0.01%";
+      if (value >= 100) return "100%";
+      if (value >= 99.995) return "> 99.99%";
+      return `${value >= 10 ? value.toFixed(1) : value.toPrecision(2)}%`;
+    },
+
+    ratioLabel(value) {
+      const number = Number(value);
+      if (!Number.isFinite(number)) return "—";
+      if (number > 0 && number < 0.01) return number < 0.0001 ? "< 0.0001" : number.toPrecision(2);
+      return number >= 100 ? Math.round(number).toLocaleString("en-US") : number.toFixed(number >= 10 ? 1 : 2);
+    },
+
+    signedAmountLabel(value) {
+      const number = Number(value) || 0;
+      return `${number < 0 ? "−" : "+"}${this.amountLabel(Math.abs(number))}`;
+    },
+
+    async refreshMiningSummary(silent = false) {
+      if (!this.status.wallet_unlocked || this.miningSummaryBusy) return;
+      const range = this.miningSummaryWindow;
+      this.miningSummaryBusy = true;
+      try {
+        const summary = await this.getJson(`/api/wallet/mining-summary?window=${range}`);
+        // A wallet locked or swapped during the request must not show the previous one's results.
+        if (range === this.miningSummaryWindow && summary.public_key === this.status.wallet_public_key) {
+          this.miningSummary = summary;
+        }
+      } catch (error) {
+        if (!silent) this.notify(error.message, "error");
+      } finally {
+        this.miningSummaryBusy = false;
+        if (range !== this.miningSummaryWindow) this.refreshMiningSummary(silent);
+      }
+    },
+
+    setMiningSummaryWindow(range) {
+      if (!["hour", "day", "week", "all"].includes(range) || range === this.miningSummaryWindow) return;
+      this.miningSummaryWindow = range;
+      this.miningSummary = null;
+      try { localStorage.setItem("iunaMiningWindow", range); } catch {}
+      this.refreshMiningSummary();
+    },
+
+    miningSpent() {
+      const summary = this.miningSummary || {};
+      return Number(summary.ticket_budget || 0) + Number(summary.ticket_fees || 0);
+    },
+
+    miningLedgerNet() {
+      return Number(this.miningSummary?.ledger_rewards || 0) - this.miningSpent();
+    },
+
+    miningTotalNet() {
+      return Number(this.miningSummary?.heartbeat_rewards || 0) + this.miningLedgerNet();
+    },
+
+    miningLedgerReturnLabel() {
+      const spent = this.miningSpent();
+      if (!(spent > 0)) return "—";
+      return `${this.ratioLabel(Number(this.miningSummary?.ledger_rewards || 0) / spent)} IUNA per IUNA`;
+    },
+
+    miningShareLabel(count, total) {
+      const blocks = Number(count || 0);
+      const all = Number(total || 0);
+      return all > 0 ? `${blocks} of ${all} · ${this.percentLabel(blocks / all)}` : `${blocks}`;
+    },
+
+    miningSummaryRangeLabel() {
+      const summary = this.miningSummary;
+      if (!summary?.heartbeats) return "";
+      return `Heartbeats #${summary.from_height}–#${summary.to_height}`;
     },
 
     // Share of loaded Heartbeats carrying a Ledger block; the target is 1 in 10, drawn at 50%.
