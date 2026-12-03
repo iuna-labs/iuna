@@ -429,17 +429,32 @@ commit_and_tag() {
   git tag -a "$tag" -m "Release ${tag}"
 }
 
-# Runs only after a successful deploy. A detached HEAD (redeploying a checked-out tag) has no
-# branch to push, so only the tags go out then.
+# Runs only after a successful deploy, so one failed push must not stop the others. The release
+# tag goes first and alone: other local tags stay local. The branch is pushed by name, so it needs
+# no upstream; a detached HEAD (redeploying a checked-out tag) has no branch to push. A failure
+# still fails the script, listing the pushes to run by hand.
 push_to_remote() {
+  local tag="${1:-}"
+  local remote="${IUNA_GIT_REMOTE:-origin}"
+  local failed=()
+  local branch
+
   require_command git
 
-  if git symbolic-ref --quiet HEAD >/dev/null; then
-    git push || die "deployed, but git push failed; push the branch manually"
+  if [ -n "$tag" ]; then
+    git push "$remote" "refs/tags/${tag}" || failed+=("git push ${remote} refs/tags/${tag}")
+  fi
+  if branch="$(git symbolic-ref --quiet --short HEAD)"; then
+    git push "$remote" "HEAD:refs/heads/${branch}" \
+      || failed+=("git push ${remote} HEAD:refs/heads/${branch}")
   else
     echo "HEAD is detached; skipping branch push"
   fi
-  git push --tags || die "deployed, but git push --tags failed; push the tags manually"
+  if [ "${#failed[@]}" -gt 0 ]; then
+    echo "error: deployed, but these pushes failed; run them by hand:" >&2
+    printf '  %s\n' "${failed[@]}" >&2
+    return 1
+  fi
 }
 
 build_macos_desktop_if_possible() {
@@ -1072,7 +1087,7 @@ main() {
     build_docker_image "$version"
     deploy_docker_image "$version" "$genesis"
     prune_old_downloads "$version"
-    push_to_remote
+    push_to_remote "v${version}"
     exit 0
   fi
 
@@ -1086,7 +1101,7 @@ main() {
   build_docker_image "$version"
   deploy_docker_image "$version" "$genesis"
   prune_old_downloads "$version"
-  push_to_remote
+  push_to_remote "v${version}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

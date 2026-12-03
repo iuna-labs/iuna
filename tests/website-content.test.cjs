@@ -67,6 +67,61 @@ test('container and deployment defaults match the canonical toolchain and ports'
   assert.doesNotMatch(deployment, /rust:1\.88(?:\.0)?-bookworm|18661/i);
 });
 
+test('a deployment pushes its release tag even when the branch push fails', () => {
+  const { execFileSync, spawnSync } = require('node:child_process');
+  const { copyFileSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+
+  const root = mkdtempSync(join(tmpdir(), 'iuna-push-'));
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  };
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, stdio: 'pipe' }).toString().trim();
+  const push = (cwd, tag) => spawnSync('bash', ['-c', `source ./deployment.sh && push_to_remote ${tag}`], { cwd, env, encoding: 'utf8' });
+  try {
+    const remote = join(root, 'remote.git');
+    const local = join(root, 'local');
+    const other = join(root, 'other');
+    git(root, 'init', '--bare', '-b', 'main', remote);
+    git(root, 'init', '-b', 'main', local);
+    copyFileSync(join(__dirname, '..', 'deployment.sh'), join(local, 'deployment.sh'));
+    git(local, 'add', 'deployment.sh');
+    git(local, 'commit', '-m', 'first');
+    // No upstream is configured: the branch is pushed by name.
+    git(local, 'remote', 'add', 'origin', remote);
+    git(local, 'tag', '-a', 'v1.0.0', '-m', 'Release v1.0.0');
+    git(local, 'tag', 'scratch');
+
+    let result = push(local, 'v1.0.0');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(git(remote, 'rev-parse', 'main'), git(local, 'rev-parse', 'HEAD'));
+    assert.equal(git(remote, 'tag', '--list'), 'v1.0.0');
+
+    // Someone else lands a commit, so the next branch push is rejected; the tag still goes out.
+    git(root, 'clone', remote, other);
+    writeFileSync(join(other, 'other.txt'), 'other');
+    git(other, 'add', 'other.txt');
+    git(other, 'commit', '-m', 'other');
+    git(other, 'push', 'origin', 'main');
+    writeFileSync(join(local, 'release.txt'), 'release');
+    git(local, 'add', 'release.txt');
+    git(local, 'commit', '-m', 'release');
+    git(local, 'tag', '-a', 'v1.0.1', '-m', 'Release v1.0.1');
+
+    result = push(local, 'v1.0.1');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /deployed, but these pushes failed/);
+    assert.match(result.stderr, /git push origin HEAD:refs\/heads\/main/);
+    assert.doesNotMatch(result.stderr, /refs\/tags\/v1\.0\.1/);
+    assert.equal(git(remote, 'tag', '--list').split('\n').sort().join(','), 'v1.0.0,v1.0.1');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a successful deployment removes older releases from downloads', () => {
   const { execFileSync } = require('node:child_process');
   const { copyFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } = require('node:fs');
