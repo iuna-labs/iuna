@@ -5,6 +5,23 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.35] - 2026-12-03
+
+### Added
+
+- show mining odds, earnings and spending for both PoW and PoE
+
+### Fixed
+
+- center the Bitcoin odds curve on the people/companies split
+- push the release tag even when the branch push fails
+- count seconds instead of polls while waiting for the node
+- say Heartbeat only once the two chains introduce it
+
+### Build
+
+- push the branch and tags after a successful deploy
+
 ## [0.6.34] - 2026-12-02
 
 ### Added
