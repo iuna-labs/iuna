@@ -429,6 +429,19 @@ commit_and_tag() {
   git tag -a "$tag" -m "Release ${tag}"
 }
 
+# Runs only after a successful deploy. A detached HEAD (redeploying a checked-out tag) has no
+# branch to push, so only the tags go out then.
+push_to_remote() {
+  require_command git
+
+  if git symbolic-ref --quiet HEAD >/dev/null; then
+    git push || die "deployed, but git push failed; push the branch manually"
+  else
+    echo "HEAD is detached; skipping branch push"
+  fi
+  git push --tags || die "deployed, but git push --tags failed; push the tags manually"
+}
+
 build_macos_desktop_if_possible() {
   local version="$1"
   local artifact="downloads/iuna-v${version}-macos-aarch64-desktop.app.zip"
@@ -1027,6 +1040,7 @@ main() {
     fi
     build_website_image "$website_image"
     deploy_website_image "$website_image"
+    push_to_remote
     exit 0
   fi
 
@@ -1058,6 +1072,7 @@ main() {
     build_docker_image "$version"
     deploy_docker_image "$version" "$genesis"
     prune_old_downloads "$version"
+    push_to_remote
     exit 0
   fi
 
@@ -1071,6 +1086,7 @@ main() {
   build_docker_image "$version"
   deploy_docker_image "$version" "$genesis"
   prune_old_downloads "$version"
+  push_to_remote
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
