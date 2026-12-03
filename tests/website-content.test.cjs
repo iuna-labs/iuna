@@ -266,6 +266,36 @@ test('desktop credentials cross into the node UI without entering request URLs',
   assert.match(nodeUi, /history\.replaceState/);
 });
 
+test('the desktop launcher counts seconds, not polls, while it waits for the node', async () => {
+  const desktop = content('desktop/index.html');
+  const script = desktop.slice(desktop.lastIndexOf('<script>') + 8, desktop.lastIndexOf('</script>'));
+  let now = 1_000_000;
+  const timers = [];
+  const statusEl = { textContent: '', classList: { add() {} } };
+  vm.runInNewContext(script, {
+    Date: { now: () => now },
+    document: { getElementById: () => statusEl },
+    window: {
+      __TAURI__: { core: { invoke: async () => null } },
+      setTimeout: (callback, delay) => timers.push([callback, delay]),
+      location: { replace() {} },
+    },
+  });
+  const poll = async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    const [callback, delay] = timers.shift();
+    now += delay;
+    callback();
+  };
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(statusEl.textContent, 'Waiting for http://127.0.0.1:8080/ (0 s)');
+  for (let index = 0; index < 10; index += 1) await poll();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(timers[0][1], 300);
+  assert.equal(statusEl.textContent, 'Waiting for http://127.0.0.1:8080/ (3 s)');
+});
+
 test('the node UI sends the operator token only with management POSTs', () => {
   const nodeUi = content('www/assets/iuna-ui.js');
 

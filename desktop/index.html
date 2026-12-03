@@ -141,19 +141,20 @@
   <script>
     const managementUrl = "http://127.0.0.1:8080/";
     const statusEl = document.getElementById("status");
-    let attempts = 0;
+    // The node is polled every 300 ms, but the status counts whole seconds since the splash opened.
+    const startedAt = Date.now();
 
     // Navigates only when the desktop shell confirms its own node owns the port, so a different
     // server on that port never receives the token or IPC access.
     async function waitForNode() {
-      attempts += 1;
       try {
         const token = await window.__TAURI__.core.invoke("desktop_operator_token");
         if (token) {
           window.location.replace(`${managementUrl}#operator-token=${encodeURIComponent(token)}`);
           return;
         }
-        statusEl.textContent = `Waiting for ${managementUrl} (${attempts})`;
+        const seconds = Math.floor((Date.now() - startedAt) / 1000);
+        statusEl.textContent = `Waiting for ${managementUrl} (${seconds} s)`;
         window.setTimeout(waitForNode, 300);
       } catch (error) {
         statusEl.classList.add("error");
