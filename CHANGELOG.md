@@ -5,6 +5,12 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.36] - 2026-12-04
+
+### Added
+
+- light theme for the node UI; restyle wallet and stats
+
 ## [0.6.35] - 2026-12-03
 
 ### Added
