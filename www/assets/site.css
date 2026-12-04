@@ -1,5 +1,6 @@
 /* Shared styles for the getiuna.org pages (homepage and downloads). The node, wallet and stats
-   apps keep their own console styling. Fonts are self-hosted under the SIL Open Font License. */
+   apps repeat these fonts and colors in their own stylesheets. Fonts are self-hosted under the
+   SIL Open Font License. */
 
 @font-face {
   font-family: "Young Serif";

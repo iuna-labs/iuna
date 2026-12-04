@@ -17,9 +17,10 @@ COPY wallet /site/wallet
 COPY stats /site/stats
 COPY downloads /site/downloads
 RUN set -eux; \
-    cp /src/iuna-work/src-tauri/icons/icon.svg /site/favicon.svg; \
-    cp /src/iuna-work/src-tauri/icons/icon.ico /site/favicon.ico; \
-    cp /src/iuna-work/src-tauri/icons/128x128@2x.png /site/apple-touch-icon.png; \
+    for app in wallet stats; do \
+        mkdir -p "/site/$app/fonts"; \
+        cp /site/assets/fonts/*.woff2 /site/assets/fonts/OFL-*.txt "/site/$app/fonts/"; \
+    done; \
     version="$(sed -n 's/^version = "\(.*\)"/\1/p' /src/iuna-work/Cargo.toml | head -n 1)"; \
     mkdir -p /site/downloads; \
     python3 /src/iuna-work/scripts/render_downloads_page.py \

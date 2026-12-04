@@ -41,7 +41,7 @@ function store() {
   return stored?.wallets ? stored : { selected: "", wallets: [] };
 }
 function selectedEntry() { const { selected, wallets } = store(); return wallets.find((entry) => entry.record.publicKey === selected) || wallets[0] || null; }
-function shell(content, controls = "") { return `<div class="top"><div class="brand"><img src="./icon.svg" alt=""><span>iuna wallet</span></div><div class="actions tight">${controls}</div></div><section class="card">${content}</section>`; }
+function shell(content, controls = "") { return `<div class="top"><div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="9.4" cy="7.6" r="2.8" fill="currentColor"></circle><path d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"></path></svg><span>iuna wallet</span></div><div class="actions tight">${controls}</div></div><section class="card">${content}</section>`; }
 function toast(message, error = false) { toastElement.textContent = message; toastElement.className = `toast show${error ? " error" : ""}`; clearTimeout(toastElement.timer); toastElement.timer = setTimeout(() => { toastElement.className = "toast"; }, 4000); }
 function escape(value) { return String(value).replace(/[&<>"']/g, (character) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[character]); }
 function words(seed) { return seed.split(" ").map((word) => `<div class="seed-word">${escape(word)}</div>`).join(""); }

@@ -3,8 +3,8 @@
   "short_name": "iuna",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#121310",
-  "theme_color": "#121310",
+  "background_color": "#f5f1e8",
+  "theme_color": "#f5f1e8",
   "description": "A self-custody Ed25519 wallet for iuna.",
-  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
 }

@@ -6,18 +6,37 @@
   <title>iuna</title>
   <style>
     :root {
-      color-scheme: dark;
-      font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color-scheme: light dark;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      letter-spacing: -.005em;
       -webkit-font-smoothing: antialiased;
-      /* Same tokens as the node UI in www/node.html. */
-      --bg: #121310;
-      --line: #2b2e25;
-      --muted: #b0aa95;
-      --muted-2: #9a9480;
-      --text: #e8e2cc;
-      --accent: #d5f55f;
+      /* Same tokens as the node UI's light theme in www/node.html. */
+      --bg: #f4f4f2;
+      --line: #e6e6e1;
+      --muted: #55554f;
+      --muted-2: #6b6b65;
+      --text: #111110;
+      --accent: #c4381b;
+      --error-line: #f3b9b1;
+      --error-text: #b3261e;
       background: var(--bg);
       color: var(--text);
+    }
+
+    /* On a dark system: the original console look, as in the node UI's dark theme. */
+    @media (prefers-color-scheme: dark) {
+      :root {
+        font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        letter-spacing: normal;
+        --bg: #121310;
+        --line: #2b2e25;
+        --muted: #b0aa95;
+        --muted-2: #9a9480;
+        --text: #e8e2cc;
+        --accent: #d5f55f;
+        --error-line: #7a2f26;
+        --error-text: #ff8f80;
+      }
     }
 
     html {
@@ -72,9 +91,9 @@
 
     h1 {
       margin: 0;
-      font-size: 1.375rem;
+      font-size: 1.5rem;
       font-weight: 650;
-      letter-spacing: -0.015em;
+      letter-spacing: -.025em;
     }
 
     p {
@@ -90,8 +109,8 @@
       gap: 0.6rem;
       margin-top: 1.75rem;
       border: 1px solid var(--line);
-      border-radius: 2px;
-      padding: 0.45rem 0.9rem;
+      border-radius: 999px;
+      padding: 0.45rem 1rem;
       color: var(--muted-2);
       font-size: 0.8rem;
     }
@@ -108,8 +127,8 @@
     }
 
     .status.error {
-      border-color: #7a2f26;
-      color: #ff8f80;
+      border-color: var(--error-line);
+      color: var(--error-text);
     }
 
     .status.error::before {
@@ -124,6 +143,13 @@
       .status::before { animation: none; }
     }
 
+
+    @media (prefers-color-scheme: dark) {
+      h1 {
+        font-size: 1.375rem;
+        letter-spacing: normal;
+      }
+    }
   </style>
 </head>
 <body>

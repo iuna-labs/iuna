@@ -16,7 +16,7 @@ const IUNA_REWARD_INPUTS = {
 };
 // A Ledger reward pays its subsidy and its fee share as two outputs of one settlement.
 const IUNA_REWARD_OUTPUTS = { heartbeat_payout: "Heartbeat reward", subsidy: "Subsidy", ledger_fee_share: "Ledger fee share" };
-// Accent colors offered in Settings; node.html defines each one's tokens under [data-accent].
+// Accent colors offered in Settings; each of node.html's two stylesheets defines its own shade under [data-accent].
 const IUNA_ACCENTS = [
   { id: "lime", label: "Lime" },
   { id: "orange", label: "Orange" },
@@ -24,28 +24,77 @@ const IUNA_ACCENTS = [
   { id: "cobalt", label: "Cobalt" },
   { id: "bone", label: "Bone" },
 ];
-const IUNA_DEFAULT_ACCENT = "lime";
+// Until one is chosen, each theme shows its own default: orange in light, lime in dark.
+const IUNA_DEFAULT_ACCENTS = { light: "orange", dark: "lime" };
 
-function iunaStoredAccent() {
+// Themes offered in Settings: light, dark, or follow the OS.
+const IUNA_THEMES = [
+  { id: "system", label: "System" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
+const IUNA_DEFAULT_THEME = "system";
+
+function iunaStored(key, options, fallback) {
   try {
-    const stored = localStorage.getItem("iunaAccent");
-    return IUNA_ACCENTS.some((option) => option.id === stored) ? stored : IUNA_DEFAULT_ACCENT;
+    const stored = localStorage.getItem(key);
+    return options.some((option) => option.id === stored) ? stored : fallback;
   } catch {
-    return IUNA_DEFAULT_ACCENT;
+    return fallback;
   }
 }
 
-// Runs before Alpine shows the page (the body is x-cloak until then), so the default never flashes.
-function iunaApplyAccent(accent) {
-  const root = typeof document === "undefined" ? null : document.documentElement;
-  if (root) root.dataset.accent = accent;
+function iunaStoredTheme() {
+  return iunaStored("iunaTheme", IUNA_THEMES, IUNA_DEFAULT_THEME);
 }
-iunaApplyAccent(iunaStoredAccent());
+
+function iunaSystemPrefersDark() {
+  try {
+    return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+  } catch {
+    return false;
+  }
+}
+
+// "light" or "dark": the stored theme, with "system" resolved through the OS.
+function iunaResolvedTheme() {
+  const theme = iunaStoredTheme();
+  return theme === "system" ? (iunaSystemPrefersDark() ? "dark" : "light") : theme;
+}
+
+// The chosen accent, or the resolved theme's default.
+function iunaEffectiveAccent() {
+  return iunaStored("iunaAccent", IUNA_ACCENTS, null) ?? IUNA_DEFAULT_ACCENTS[iunaResolvedTheme()];
+}
+
+// node.html loads this script without defer, after its two stylesheets, so this runs before the first
+// paint: it enables the resolved theme's stylesheet and sets the accent, and nothing flashes.
+function iunaApplyAppearance() {
+  const root = typeof document === "undefined" ? null : document.documentElement;
+  if (!root) return;
+  const theme = iunaResolvedTheme();
+  root.dataset.theme = theme;
+  root.dataset.accent = iunaEffectiveAccent();
+  for (const id of ["light", "dark"]) {
+    const sheet = document.getElementById?.(`iuna-theme-${id}`);
+    if (sheet) sheet.disabled = id !== theme;
+  }
+}
+iunaApplyAppearance();
+try {
+  if (typeof matchMedia === "function") {
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+      iunaApplyAppearance();
+      window.dispatchEvent?.(new Event("iuna-appearance"));
+    });
+  }
+} catch {}
 
 window.iunaApp = function iunaApp() {
   return {
     tab: "dashboard",
-    accent: iunaStoredAccent(),
+    accent: iunaEffectiveAccent(),
+    theme: iunaStoredTheme(),
     // The Cmd/Ctrl+K palette. `requestId` drops lookups that finish after the query changed.
     palette: { open: false, query: "", results: [], active: 0, busy: false, requestId: 0, trigger: null },
     // Bumped by each palette choice, so a slow lookup from an earlier choice cannot navigate.
@@ -164,6 +213,8 @@ window.iunaApp = function iunaApp() {
       this.tab = this.tabFromHash();
       this.chainDefaultSelectionPending = this.tab === "chain";
       window.addEventListener("hashchange", () => this.setTab(this.tabFromHash()));
+      // System theme changed in the OS: the default accent may follow it.
+      window.addEventListener("iuna-appearance", () => { this.accent = iunaEffectiveAccent(); });
       window.addEventListener("keydown", (event) => this.handleKeydown(event));
       window.addEventListener("keyup", (event) => this.handleKeyup(event));
       window.addEventListener("blur", () => { this.shortcutKeyHeld = false; });
@@ -2111,9 +2162,21 @@ window.iunaApp = function iunaApp() {
 
     setAccent(accent) {
       if (!IUNA_ACCENTS.some((option) => option.id === accent)) return;
-      this.accent = accent;
-      iunaApplyAccent(accent);
       try { localStorage.setItem("iunaAccent", accent); } catch {}
+      this.accent = accent;
+      iunaApplyAppearance();
+    },
+
+    themeOptions() {
+      return IUNA_THEMES;
+    },
+
+    setTheme(theme) {
+      if (!IUNA_THEMES.some((option) => option.id === theme)) return;
+      this.theme = theme;
+      try { localStorage.setItem("iunaTheme", theme); } catch {}
+      iunaApplyAppearance();
+      this.accent = iunaEffectiveAccent();
     },
 
     // "⌘K" on macOS, "Ctrl K" elsewhere, matching shortcutModifier.

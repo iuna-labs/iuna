@@ -910,24 +910,74 @@ test('the dashboard strip shows the next and newest 60 Heartbeats and opens each
 
 test('the accent color is chosen in Settings and remembered', () => {
   const { app, values } = nodeApp();
-  assert.equal(app.accent, 'lime', 'Lime is the default');
+  assert.equal(app.accent, 'orange', 'Orange is the default in the light theme');
   assert.deepEqual(Array.from(app.accentOptions(), (option) => option.id), ['lime', 'orange', 'magenta', 'cobalt', 'bone']);
   app.setAccent('cobalt');
   assert.equal(app.accent, 'cobalt');
   assert.equal(values.get('iunaAccent'), 'cobalt');
   app.setAccent('purple');
   assert.equal(app.accent, 'cobalt', 'unknown accents are ignored');
-  values.set('iunaAccent', 'orange');
-  assert.equal(nodeApp({ localStorage: { getItem: (key) => values.get(key) ?? null, setItem: () => {} } }).app.accent, 'orange');
-  values.set('iunaAccent', 'nonsense');
+  values.set('iunaAccent', 'lime');
   assert.equal(nodeApp({ localStorage: { getItem: (key) => values.get(key) ?? null, setItem: () => {} } }).app.accent, 'lime');
+  values.set('iunaAccent', 'nonsense');
+  assert.equal(nodeApp({ localStorage: { getItem: (key) => values.get(key) ?? null, setItem: () => {} } }).app.accent, 'orange');
 
   const html = content('www/node.html');
-  for (const option of app.accentOptions()) {
-    assert.match(html, new RegExp(`\\[data-accent="${option.id}"\\][^{]*\\{ --accent: #[0-9a-f]{6};`), `${option.id} defines its tokens`);
-  }
   assert.match(html, /:data-accent="option\.id" :aria-pressed="accent === option\.id" @click="setAccent\(option\.id\)"/);
   assert.match(html, /\.nav-shortcut \{ position: absolute;/, 'shortcut badges overlay the tab instead of widening it');
+});
+
+test('the light or dark theme is chosen in Settings, and System follows the OS', () => {
+  const { app, values } = nodeApp();
+  assert.equal(app.theme, 'system', 'System is the default');
+  assert.deepEqual(Array.from(app.themeOptions(), (option) => option.id), ['system', 'light', 'dark']);
+  app.setTheme('dark');
+  assert.equal(app.theme, 'dark');
+  assert.equal(values.get('iunaTheme'), 'dark');
+  app.setTheme('sepia');
+  assert.equal(app.theme, 'dark', 'unknown themes are ignored');
+
+  // Before the first paint the resolved theme's stylesheet is enabled and the other disabled; System asks the OS.
+  const documentElement = { dataset: {} };
+  const sheets = { 'iuna-theme-light': { disabled: false }, 'iuna-theme-dark': { disabled: false } };
+  const listeners = [];
+  let prefersDark = true;
+  const stored = new Map([['iunaTheme', 'system']]);
+  nodeApp({
+    document: { documentElement, getElementById: (id) => sheets[id] ?? null },
+    localStorage: { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) },
+    matchMedia: () => ({ get matches() { return prefersDark; }, addEventListener: (_, listener) => listeners.push(listener) }),
+  });
+  assert.equal(documentElement.dataset.theme, 'dark');
+  assert.deepEqual([sheets['iuna-theme-light'].disabled, sheets['iuna-theme-dark'].disabled], [true, false]);
+  assert.equal(documentElement.dataset.accent, 'lime', 'lime is the dark default, as before');
+  prefersDark = false;
+  listeners.forEach((listener) => listener());
+  assert.equal(documentElement.dataset.theme, 'light', 'System follows an OS change while the page is open');
+  assert.deepEqual([sheets['iuna-theme-light'].disabled, sheets['iuna-theme-dark'].disabled], [false, true]);
+  assert.equal(documentElement.dataset.accent, 'orange', 'orange is the light default');
+  stored.set('iunaTheme', 'light');
+  prefersDark = true;
+  listeners.forEach((listener) => listener());
+  assert.equal(documentElement.dataset.theme, 'light', 'a chosen theme ignores OS changes');
+  stored.set('iunaAccent', 'cobalt');
+  stored.set('iunaTheme', 'dark');
+  listeners.forEach((listener) => listener());
+  assert.equal(documentElement.dataset.accent, 'cobalt', 'a chosen accent applies in both themes');
+
+  const html = content('www/node.html');
+  const sheet = (id) => html.slice(html.indexOf(`<style id="iuna-theme-${id}">`), html.indexOf('</style>', html.indexOf(`<style id="iuna-theme-${id}">`)));
+  for (const id of ['light', 'dark']) {
+    for (const option of app.accentOptions()) {
+      assert.match(sheet(id), new RegExp(`\\[data-accent="${option.id}"\\][^{]*\\{ --accent: #[0-9a-f]{6};`), `${id} defines ${option.id}`);
+    }
+  }
+  assert.match(sheet('dark'), /--bg: #121310;/, 'the dark theme is the original console');
+  assert.ok(html.indexOf('<script src="/assets/iuna-ui.js">') > html.indexOf('<style id="iuna-theme-dark">'), 'the script runs after both stylesheets exist');
+  const setup = html.slice(html.indexOf('<div x-show="setupStep === 3">'), html.indexOf('<div class="setup-actions">', html.indexOf('<div x-show="setupStep === 3">')));
+  assert.match(setup, /@click="setTheme\(option\.id\)"/, 'Initial Setup offers the theme');
+  assert.match(setup, /@click="setAccent\(option\.id\)"/, 'Initial Setup offers the accent color');
+  assert.equal(html.match(/@click="setTheme\(option\.id\)"/g).length, 2, 'and so does Settings');
 });
 
 test('Cmd+K opens a palette that finds screens, heights, hashes and contacts', async () => {
