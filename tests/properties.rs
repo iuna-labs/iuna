@@ -5,14 +5,16 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use iuna::{
     adapters::{consensus_network::ConsensusNetwork, consensus_store::ConsensusChainStore},
     app::{
-        consensus_node::Node,
-        wallet_commands::{TicketParameters, Wallet},
+        consensus_node::{HtlcStatus, Node},
+        wallet_commands::{HtlcSpend, TicketParameters, Wallet},
     },
     consensus::{
-        HEARTBEAT_TARGET_INTERVAL_SECS, Hash, INITIAL_LEDGER_SUBSIDY, chain_params,
-        minimum_ticket_budget,
+        HEARTBEAT_TARGET_INTERVAL_SECS, Hash, INITIAL_LEDGER_SUBSIDY,
+        LEDGER_TARGET_INTERVAL_HEARTBEATS, OutPoint, WINNER_WINDOW, Witness, chain_params,
+        minimum_ticket_budget, subsidy, tagged_hash,
     },
 };
+use sha2::{Digest, Sha256};
 use tokio::{io::AsyncReadExt, sync::Mutex};
 
 const GENESIS_SECRET: [u8; 32] = [
@@ -296,4 +298,137 @@ async fn silent_inbound_connections_give_their_slots_back() {
 
     follower.shutdown().await;
     network.shutdown().await;
+}
+
+/// Mines Heartbeats, with Ledger blocks won by `wallet`'s tickets, until `done` holds.
+async fn mine_ledger_until(
+    node: &SharedNode,
+    wallet: &Wallet,
+    mut done: impl FnMut(&Node<ConsensusChainStore>) -> bool,
+) {
+    let mut node = node.lock().await;
+    for attempt in 0_u64..600 {
+        if done(&node) {
+            return;
+        }
+        if node.status().tracked_tickets == 0 && node.pending_ticket_count() == 0 {
+            let tip = node.chain().tip();
+            let budget = minimum_ticket_budget(
+                LEDGER_TARGET_INTERVAL_HEARTBEATS,
+                subsidy(tip.ledger_blocks, tip.minted).unwrap(),
+            )
+            .unwrap();
+            wallet
+                .submit_ticket(
+                    &mut node,
+                    TicketParameters {
+                        budget,
+                        duration: LEDGER_TARGET_INTERVAL_HEARTBEATS,
+                        fee: 1,
+                        mining_public_key: wallet.public_key(),
+                        lottery_seed: tagged_hash(b"IUNA-E2E-HTLC-v1", &attempt.to_be_bytes()),
+                    },
+                )
+                .unwrap();
+        }
+        for draft in node.candidate_drafts(wallet.public_key()).unwrap() {
+            node.submit_candidate(wallet.sign_candidate(draft).unwrap())
+                .unwrap();
+        }
+        // Peers check timestamps against the real clock, and genesis may be recent.
+        let timestamp = node.chain().tip().tip_timestamp + 1;
+        node.mine_next(timestamp, wallet.public_key()).unwrap();
+    }
+    panic!("the chain did not reach the expected state");
+}
+
+/// A chain with an HTLC lock and claim in version 4 transactions syncs to a peer over TCP, and the
+/// peer still reads the revealed preimage after restarting from its store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires permission to bind local TCP sockets"]
+async fn an_htlc_claim_syncs_to_a_peer_and_survives_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = |name: &str| ConsensusChainStore::open(directory.path().join(name)).unwrap();
+    let source = open_node(&store("source.sqlite3"));
+    let target_store = store("target.sqlite3");
+    let wallet = Wallet::from_seed(GENESIS_SECRET);
+
+    let ready = chain_params().transaction_v4_height + WINNER_WINDOW;
+    mine_ledger_until(&source, &wallet, |node| {
+        let tip = node.chain().tip();
+        tip.height >= ready && wallet.balance(tip) >= 3_000_000
+    })
+    .await;
+    let preimage = [70; 32];
+    let payment_hash: Hash = Sha256::digest(preimage).into();
+    let counterparty = Wallet::from_seed([71; 32]);
+    let (point, condition, locked_at) = {
+        let mut node = source.lock().await;
+        let locked_at = node.status().height;
+        let condition = wallet.htlc_condition(
+            payment_hash,
+            counterparty.swap_key(&payment_hash),
+            locked_at + 500,
+        );
+        let receipt = wallet
+            .submit_htlc_lock(&mut node, &condition, 1_000_000, 100)
+            .unwrap();
+        let point = OutPoint {
+            transaction_id: receipt.id,
+            output_index: 0,
+        };
+        (point, condition, locked_at)
+    };
+    mine_ledger_until(&source, &wallet, |node| {
+        node.chain().tip().utxos.contains_key(&point)
+    })
+    .await;
+    let claim = {
+        let mut node = source.lock().await;
+        counterparty
+            .submit_htlc_spend(
+                &mut node,
+                point.clone(),
+                &condition,
+                HtlcSpend::Claim { preimage },
+                100,
+            )
+            .unwrap()
+    };
+    mine_ledger_until(&source, &wallet, |node| {
+        !node.has_pending_transaction(&claim.id)
+            && matches!(
+                node.htlc_status(&point, locked_at),
+                HtlcStatus::Spent { .. }
+            )
+    })
+    .await;
+    let tip = source.lock().await.status().tip;
+
+    let source_network = start_network(&source, Vec::new()).await;
+    let target = open_node(&target_store);
+    let target_network = start_network(&target, vec![source_network.local_addr()]).await;
+    wait_for_tip(&target, tip).await;
+    target_network.shutdown().await;
+    source_network.shutdown().await;
+    drop(target);
+
+    let resumed = Node::open(target_store).unwrap();
+    assert_eq!(resumed.status().tip, tip);
+    let HtlcStatus::Spent {
+        transaction_id,
+        witness,
+        ..
+    } = resumed.htlc_status(&point, locked_at)
+    else {
+        panic!("the claim must be on the resumed chain");
+    };
+    assert_eq!(transaction_id, claim.id);
+    assert_eq!(
+        witness,
+        Witness::HtlcClaim {
+            preimage,
+            signature: witness.signature().to_vec(),
+        }
+    );
 }
