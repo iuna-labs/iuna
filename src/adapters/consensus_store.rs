@@ -885,8 +885,9 @@ BEGIN SELECT RAISE(FAIL, 'stored chain prefix was deleted'); END;
     /// stored, a valid block would be refused after it was mined and the chain would stall.
     fn densest_blocks() -> Vec<HeartbeatBlock> {
         use crate::consensus::{
-            CandidateHeader, Condition, HeartbeatHeader, Input, KeyRef, Sidecar, TicketInput,
-            TicketTransaction, Transaction as LedgerTransaction, Witness,
+            CandidateHeader, Condition, HeartbeatHeader, HtlcCondition, Input, KeyRef,
+            PROTOCOL_VERSION, Sidecar, TicketInput, TicketTransaction,
+            Transaction as LedgerTransaction, Witness,
         };
 
         let outpoint = OutPoint {
@@ -987,9 +988,38 @@ BEGIN SELECT RAISE(FAIL, 'stored chain prefix was deleted'); END;
         let empty_transactions = fill(MAX_LEDGER_SIDECAR_BYTES, &|count| {
             sidecar(vec![transaction(0, 0); count]).canonical_size()
         });
+        // Version 3 key inputs are the smallest canonical inputs; HTLC claims carry the most JSON
+        // per canonical byte.
+        let filled_with = |version: u16, input: &Input, count: usize| LedgerTransaction {
+            version,
+            inputs: vec![input.clone(); count],
+            outputs: Vec::new(),
+        };
+        let claim_input = Input {
+            previous_output: input.previous_output.clone(),
+            condition: Condition::Htlc(HtlcCondition {
+                payment_hash: [0xff; 32],
+                recipient: KeyRef::ed25519([0xff; 32]),
+                refund: KeyRef::ed25519([0xff; 32]),
+                timeout_height: u64::MAX,
+            }),
+            witness: Witness::HtlcClaim {
+                preimage: [0xff; 32],
+                signature: vec![0xff; 64],
+            },
+        };
+        let mut densest_inputs = Vec::new();
+        for (version, input) in [(PROTOCOL_VERSION, &input), (u16::MAX, &claim_input)] {
+            let count = fill(MAX_LEDGER_SIDECAR_BYTES, &|count| {
+                sidecar(vec![filled_with(version, input, count)]).canonical_size()
+            });
+            densest_inputs.push(sidecar(vec![filled_with(version, input, count)]));
+        }
 
         let ticket_sets = [vec![one_ticket(ticket_inputs)], vec![ticket; tickets]];
         let sidecars = [
+            densest_inputs[0].clone(),
+            densest_inputs[1].clone(),
             sidecar(vec![transaction(ledger_inputs, 0)]),
             sidecar(vec![transaction(0, ledger_outputs)]),
             sidecar(vec![transaction(1, 1); ledger_transactions]),

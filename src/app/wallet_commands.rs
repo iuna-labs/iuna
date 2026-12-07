@@ -1,4 +1,4 @@
-//! Ed25519-only wallet operations for IUNA.
+//! Ed25519 wallet operations for IUNA, including both sides of an HTLC atomic swap.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -9,11 +9,14 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+
+use sha2::{Digest, Sha256};
 
 use crate::consensus::{
-    Address, Amount, ConsensusState, Hash, Input, OutPoint, Output, PROTOCOL_VERSION, PublicKey,
-    Sidecar, TicketInput, TicketTransaction, Transaction, UNITS_PER_IUNA, address_from_public_key,
+    Address, Amount, Condition, ConsensusState, Hash, HtlcCondition, Input, KeyRef, OutPoint,
+    Output, PROTOCOL_VERSION, PublicKey, Sidecar, TRANSACTION_VERSION, TicketInput,
+    TicketTransaction, Transaction, UNITS_PER_IUNA, Witness, address_from_public_key, chain_params,
     input_values, next_block_transaction_version, tagged_hash, validate_pending_ticket,
     validate_pending_transaction,
 };
@@ -32,6 +35,11 @@ const BROWSER_WALLET_GAP_LIMIT: u32 = 20;
 /// Change goes to indexes below this, so a browser wallet's gap scan never has to pass the scan
 /// limit. Once every index here has been used, change reuses an address that holds nothing.
 pub const WALLET_CHANGE_ADDRESS_LIMIT: u32 = WALLET_ADDRESS_SCAN_LIMIT - BROWSER_WALLET_GAP_LIMIT;
+/// An HTLC the wallet locks times out at least an hour away: claims and refunds can be delayed by
+/// Ledger censorship, so a shorter swap leaves the counterparty too little time.
+pub const MIN_HTLC_TIMEOUT_HEARTBEATS: u64 = 60;
+/// And at most four weeks away, so a mistyped timeout cannot lock the funds for good.
+pub const MAX_HTLC_TIMEOUT_HEARTBEATS: u64 = 4 * 7 * 24 * 60;
 
 /// Canonical bytes of one signed ticket input: the outpoint (32 + 4), the public key (32) and the
 /// length-prefixed Ed25519 signature (4 + 64). Version 3 Ledger inputs have the same size.
@@ -131,6 +139,13 @@ pub struct SubmissionReceipt {
     pub fee: Amount,
 }
 
+/// How an HTLC output is spent: claimed with the preimage, or refunded after the timeout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HtlcSpend {
+    Claim { preimage: Hash },
+    Refund,
+}
+
 impl Wallet {
     pub fn from_seed(seed: [u8; 32]) -> Self {
         Self {
@@ -168,6 +183,162 @@ impl Wallet {
 
     pub fn owned_addresses(&self) -> BTreeSet<Address> {
         self.keyring().keys().copied().collect()
+    }
+
+    /// This wallet's key for the atomic swap locked by `payment_hash`: the key it claims with, or
+    /// refunds with. It follows from the seed and the hash alone, so a restored wallet can still
+    /// spend an HTLC whose condition was kept.
+    pub fn swap_key(&self, payment_hash: &Hash) -> KeyRef {
+        KeyRef::ed25519(
+            self.swap_signing_key(payment_hash)
+                .verifying_key()
+                .to_bytes(),
+        )
+    }
+
+    /// The condition of an HTLC this wallet funds: `recipient` claims it with the preimage of
+    /// `payment_hash`, or this wallet's swap key takes it back from `timeout_height` on.
+    pub fn htlc_condition(
+        &self,
+        payment_hash: Hash,
+        recipient: KeyRef,
+        timeout_height: u64,
+    ) -> HtlcCondition {
+        HtlcCondition {
+            payment_hash,
+            refund: self.swap_key(&payment_hash),
+            recipient,
+            timeout_height,
+        }
+    }
+
+    /// Pays `amount` into an HTLC with `condition`. The HTLC is output 0 of the transaction.
+    pub fn submit_htlc_lock<R: ChainRepository>(
+        &self,
+        node: &mut Node<R>,
+        condition: &HtlcCondition,
+        amount: Amount,
+        fee: Amount,
+    ) -> Result<SubmissionReceipt> {
+        let tip = node.chain().tip();
+        if next_block_transaction_version(tip) < TRANSACTION_VERSION {
+            bail!(
+                "HTLCs can be spent from Heartbeat {} on; lock one after that",
+                chain_params().transaction_v4_height
+            );
+        }
+        let earliest = tip.height.saturating_add(MIN_HTLC_TIMEOUT_HEARTBEATS);
+        let latest = tip.height.saturating_add(MAX_HTLC_TIMEOUT_HEARTBEATS);
+        if !(earliest..=latest).contains(&condition.timeout_height) {
+            bail!("the HTLC timeout must lie between Heartbeat {earliest} and {latest}");
+        }
+        if VerifyingKey::from_bytes(&condition.recipient.public_key).is_err() {
+            bail!("the HTLC recipient is not a valid Ed25519 public key");
+        }
+        if condition.recipient == condition.refund {
+            bail!("the HTLC recipient must be the counterparty's key, not this wallet's");
+        }
+        let address = Condition::Htlc(condition.clone()).address();
+        self.submit_transaction(node, address, amount, fee)
+    }
+
+    /// Spends an HTLC output to a fresh change address of this wallet, paying `fee`.
+    pub fn build_htlc_spend(
+        &self,
+        state: &ConsensusState,
+        reserved_inputs: &BTreeSet<OutPoint>,
+        previous_output: OutPoint,
+        condition: &HtlcCondition,
+        spend: HtlcSpend,
+        fee: Amount,
+    ) -> Result<Transaction> {
+        if reserved_inputs.contains(&previous_output) {
+            bail!("the HTLC output is already being spent by a pending transaction");
+        }
+        let output = state
+            .utxos
+            .get(&previous_output)
+            .ok_or_else(|| anyhow::anyhow!("the HTLC output is not unspent"))?;
+        let htlc = Condition::Htlc(condition.clone());
+        if output.owner != htlc.address() {
+            bail!("the HTLC condition does not match the output's owner");
+        }
+        let key = self.swap_signing_key(&condition.payment_hash);
+        let public_key = key.verifying_key().to_bytes();
+        let witness = match spend {
+            HtlcSpend::Claim { preimage } => {
+                if condition.recipient.public_key != public_key {
+                    bail!("this wallet does not hold the HTLC's recipient key");
+                }
+                if <[u8; 32]>::from(Sha256::digest(preimage)) != condition.payment_hash {
+                    bail!("the preimage does not match the HTLC's payment hash");
+                }
+                Witness::HtlcClaim {
+                    preimage,
+                    signature: Vec::new(),
+                }
+            }
+            HtlcSpend::Refund => {
+                if condition.refund.public_key != public_key {
+                    bail!("this wallet does not hold the HTLC's refund key");
+                }
+                if state.height < condition.timeout_height {
+                    bail!(
+                        "the HTLC can be refunded from Heartbeat {} on",
+                        condition.timeout_height
+                    );
+                }
+                Witness::HtlcRefund {
+                    signature: Vec::new(),
+                }
+            }
+        };
+        let value = output
+            .value
+            .checked_sub(fee)
+            .filter(|value| *value > 0)
+            .ok_or_else(|| anyhow::anyhow!("the fee must be below the HTLC's value"))?;
+        let change_key = self.fresh_change_key(state)?;
+        let mut transaction = Transaction {
+            version: TRANSACTION_VERSION,
+            inputs: vec![Input {
+                previous_output,
+                condition: htlc,
+                witness,
+            }],
+            outputs: vec![Output {
+                owner: address_from_public_key(&change_key.verifying_key().to_bytes()),
+                value,
+            }],
+        };
+        let digest = transaction.signing_digest(0, &[output.value])?;
+        *transaction.inputs[0].signature_mut() = self.sign_with_key(&key, &digest).to_vec();
+        validate_pending_transaction(state, &transaction)?;
+        Ok(transaction)
+    }
+
+    pub fn submit_htlc_spend<R: ChainRepository>(
+        &self,
+        node: &mut Node<R>,
+        previous_output: OutPoint,
+        condition: &HtlcCondition,
+        spend: HtlcSpend,
+        fee: Amount,
+    ) -> Result<SubmissionReceipt> {
+        self.sync_change_cursor(node);
+        self.release_change_on_error(|| {
+            let transaction = self.build_htlc_spend(
+                node.chain().tip(),
+                &node.reserved_inputs(),
+                previous_output,
+                condition,
+                spend,
+                fee,
+            )?;
+            let id = transaction.id();
+            let fee = node.submit_transaction(transaction)?;
+            Ok(SubmissionReceipt { id, fee })
+        })
     }
 
     /// Signs a non-empty Ledger candidate for a ticket whose mining key belongs to this wallet.
@@ -614,6 +785,13 @@ impl Wallet {
         SigningKey::from_bytes(&tagged_hash(b"IUNA-WALLET-CHILD-v1", &material))
     }
 
+    fn swap_signing_key(&self, payment_hash: &Hash) -> SigningKey {
+        let mut material = Vec::with_capacity(64);
+        material.extend_from_slice(&self.signing_key.to_bytes());
+        material.extend_from_slice(payment_hash);
+        SigningKey::from_bytes(&tagged_hash(b"IUNA-WALLET-SWAP-v1", &material))
+    }
+
     fn keyring(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<Address, SigningKey>> {
         if self
             .key_cache
@@ -814,6 +992,90 @@ mod tests {
         assert_eq!(
             ticket.change.as_ref().unwrap().owner,
             wallet.change_address(1)
+        );
+    }
+
+    #[test]
+    fn swap_keys_follow_from_the_seed_and_the_payment_hash() {
+        let wallet = Wallet::from_seed(GENESIS_SEED);
+        let key = wallet.swap_key(&[1; 32]);
+        assert_eq!(Wallet::from_seed(GENESIS_SEED).swap_key(&[1; 32]), key);
+        assert_ne!(wallet.swap_key(&[2; 32]), key);
+        assert_ne!(Wallet::from_seed([7; 32]).swap_key(&[1; 32]), key);
+        assert!(
+            !wallet
+                .owned_addresses()
+                .contains(&address_from_public_key(&key.public_key))
+        );
+    }
+
+    #[test]
+    fn htlc_spends_check_key_preimage_timeout_and_condition_first() {
+        let wallet = Wallet::from_seed(GENESIS_SEED);
+        let preimage = [3; 32];
+        let payment_hash: Hash = Sha256::digest(preimage).into();
+        let own = wallet.swap_key(&payment_hash);
+        let other = KeyRef::ed25519([9; 32]);
+        let condition = |recipient: &KeyRef| HtlcCondition {
+            payment_hash,
+            recipient: recipient.clone(),
+            refund: own.clone(),
+            timeout_height: 20,
+        };
+        let point = OutPoint {
+            transaction_id: [4; 32],
+            output_index: 0,
+        };
+        let state_at = |height: u64, condition: &HtlcCondition| {
+            let (_, mut state) = pinned_genesis().unwrap();
+            state.height = height;
+            state.utxos.insert(
+                point.clone(),
+                Output {
+                    owner: Condition::Htlc(condition.clone()).address(),
+                    value: 1_000,
+                },
+            );
+            state
+        };
+        let spend = |state: &ConsensusState, condition: &HtlcCondition, spend: HtlcSpend| {
+            wallet
+                .build_htlc_spend(state, &BTreeSet::new(), point.clone(), condition, spend, 10)
+                .map_err(|error| error.to_string())
+        };
+        let claim = HtlcSpend::Claim { preimage };
+
+        let ours = condition(&own);
+        let state = state_at(10, &ours);
+        let transaction = spend(&state, &ours, claim).unwrap();
+        assert_eq!(validate_pending_transaction(&state, &transaction), Ok(10));
+        assert_eq!(
+            spend(&state, &ours, HtlcSpend::Claim { preimage: [0; 32] }).unwrap_err(),
+            "the preimage does not match the HTLC's payment hash"
+        );
+        assert_eq!(
+            spend(&state, &ours, HtlcSpend::Refund).unwrap_err(),
+            "the HTLC can be refunded from Heartbeat 20 on"
+        );
+        assert!(spend(&state_at(20, &ours), &ours, HtlcSpend::Refund).is_ok());
+
+        let theirs = condition(&other);
+        let state = state_at(10, &theirs);
+        assert_eq!(
+            spend(&state, &theirs, claim).unwrap_err(),
+            "this wallet does not hold the HTLC's recipient key"
+        );
+        assert_eq!(
+            spend(&state, &ours, claim).unwrap_err(),
+            "the HTLC condition does not match the output's owner"
+        );
+        let reserved = BTreeSet::from([point.clone()]);
+        assert_eq!(
+            wallet
+                .build_htlc_spend(&state, &reserved, point.clone(), &theirs, claim, 10)
+                .unwrap_err()
+                .to_string(),
+            "the HTLC output is already being spent by a pending transaction"
         );
     }
 

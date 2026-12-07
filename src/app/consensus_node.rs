@@ -13,12 +13,35 @@ use anyhow::{Context, Result, bail};
 use crate::consensus::{
     Address, CandidateHeader, Chain, ConsensusError, ConsensusState, Hash, HeartbeatBlock,
     InclusionWinners, MAX_HEARTBEAT_BLOCK_BYTES, MAX_LEDGER_SIDECAR_BYTES, OutPoint, Output,
-    PROTOCOL_VERSION, PublicKey, Sidecar, TicketTransaction, Transaction, Winner,
+    PROTOCOL_VERSION, PublicKey, Sidecar, TicketTransaction, Transaction, Winner, Witness,
     address_from_public_key, inclusion_winners, merkle_root, mine_child, mine_child_until,
     mine_child_until_counted, mine_child_with_workers, tracked_ticket_capacity,
     validate_pending_candidate_with, validate_pending_ticket, validate_pending_tickets,
     validate_pending_transaction, validate_pending_transactions_at,
 };
+
+/// Where an HTLC output stands, as swap software needs to know it. A claim reveals its preimage,
+/// already while it waits in the mempool.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HtlcStatus {
+    Unspent {
+        owner: Address,
+        value: u64,
+    },
+    /// Spent by a transaction that waits in this node's mempool.
+    Pending {
+        transaction_id: Hash,
+        witness: Witness,
+    },
+    /// Spent on the active chain by the sidecar of the Heartbeat block at `heartbeat_height`.
+    Spent {
+        transaction_id: Hash,
+        heartbeat_height: u64,
+        witness: Witness,
+    },
+    /// Neither unspent nor spent in a block from the searched height on.
+    NotFound,
+}
 
 const MAX_PENDING_LEDGER_TRANSACTIONS: usize = 10_000;
 /// The pool's canonical bytes, 64 full Ledger blocks. Without it the count alone let a pool of
@@ -545,6 +568,52 @@ impl<R: ChainRepository> Node<R> {
         self.pending_transactions.contains_key(id)
     }
 
+    /// The status of the output at `point`. Spends are searched in canonical blocks from
+    /// `from_height` on, so swap software passes the height at which the HTLC was locked.
+    pub fn htlc_status(&self, point: &OutPoint, from_height: u64) -> HtlcStatus {
+        let spending = |transaction: &Transaction| {
+            transaction
+                .inputs
+                .iter()
+                .find(|input| input.previous_output == *point)
+                .map(|input| input.witness.clone())
+        };
+        let pending = self
+            .pending_transactions
+            .iter()
+            .find_map(|(id, transaction)| spending(transaction).map(|witness| (*id, witness)));
+        if let Some((transaction_id, witness)) = pending {
+            return HtlcStatus::Pending {
+                transaction_id,
+                witness,
+            };
+        }
+        if let Some(output) = self.chain.tip().utxos.get(point) {
+            return HtlcStatus::Unspent {
+                owner: output.owner,
+                value: output.value,
+            };
+        }
+        self.chain
+            .canonical_blocks_after(from_height.checked_sub(1))
+            .into_iter()
+            .rev()
+            .find_map(|block| {
+                block
+                    .sidecar
+                    .iter()
+                    .flat_map(|sidecar| sidecar.transactions.iter())
+                    .find_map(|transaction| {
+                        spending(transaction).map(|witness| HtlcStatus::Spent {
+                            transaction_id: transaction.id(),
+                            heartbeat_height: block.header.height,
+                            witness,
+                        })
+                    })
+            })
+            .unwrap_or(HtlcStatus::NotFound)
+    }
+
     pub fn pending_transaction(&self, id: &Hash) -> Option<&Transaction> {
         self.pending_transactions.get(id)
     }
@@ -800,22 +869,23 @@ impl<R: ChainRepository> Node<R> {
         if own_winners.is_empty() {
             return Ok(Vec::new());
         }
-        // Activation and refund timeouts depend on the candidate's lottery height. Selecting for
-        // the oldest winner gives one set of transactions that is valid for every draft.
-        let reference_height = own_winners
-            .iter()
-            .map(|winner| winner.heartbeat_height)
-            .min()
-            .unwrap_or(self.chain.tip().height);
-        let transactions = self.select_ledger_transactions(reference_height);
-        if transactions.is_empty() {
-            return Ok(Vec::new());
-        }
-        let transaction_ids = transactions.iter().map(Transaction::id).collect::<Vec<_>>();
-        let transactions_root = merkle_root(&transaction_ids);
-        Ok(own_winners
-            .into_iter()
-            .map(|winner| Sidecar {
+        // Activation and refund timeouts depend on the candidate's lottery height, so each height
+        // gets its own selection: a refund that a newer winner may include is not held back by an
+        // older one. The window spans at most `WINNER_WINDOW` heights.
+        let mut selections: BTreeMap<u64, (Vec<Transaction>, Hash)> = BTreeMap::new();
+        let mut drafts = Vec::new();
+        for winner in own_winners {
+            let (transactions, transactions_root) = selections
+                .entry(winner.heartbeat_height)
+                .or_insert_with(|| {
+                    let transactions = self.select_ledger_transactions(winner.heartbeat_height);
+                    let ids = transactions.iter().map(Transaction::id).collect::<Vec<_>>();
+                    (transactions, merkle_root(&ids))
+                });
+            if transactions.is_empty() {
+                continue;
+            }
+            drafts.push(Sidecar {
                 header: CandidateHeader {
                     version: PROTOCOL_VERSION,
                     lottery_heartbeat: winner.heartbeat,
@@ -824,12 +894,13 @@ impl<R: ChainRepository> Node<R> {
                     ticket_id: winner.ticket_id,
                     slot: winner.slot,
                     lottery_output: winner.output,
-                    transactions_root,
+                    transactions_root: *transactions_root,
                     signature: Vec::new(),
                 },
                 transactions: transactions.clone(),
-            })
-            .collect())
+            });
+        }
+        Ok(drafts)
     }
 
     fn select_ledger_transactions(&self, reference_height: u64) -> Vec<Transaction> {

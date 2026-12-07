@@ -40,15 +40,19 @@ use crate::{
         consensus_wallet_store,
     },
     app::{
-        consensus_node::{ChainRepository, Node},
+        consensus_node::{ChainRepository, HtlcStatus, Node},
         mining_policy::{automatic_ticket_budget, other_active_ticket_weight},
-        wallet_commands::{TicketParameters, TransferLimit, WALLET_ADDRESS_SCAN_LIMIT, Wallet},
+        wallet_commands::{
+            HtlcSpend, MAX_HTLC_TIMEOUT_HEARTBEATS, TicketParameters, TransferLimit,
+            WALLET_ADDRESS_SCAN_LIMIT, Wallet,
+        },
     },
     consensus::{
-        Address, Chain, ConsensusError, ConsensusState, GENESIS_MINER, GENESIS_REWARD,
-        HEARTBEAT_TARGET_INTERVAL_SECS, Hash, HeartbeatBlock, LEDGER_TARGET_INTERVAL_HEARTBEATS,
-        MAX_TARGET, MAX_TICKET_DURATION, OutPoint, PayoutBreakdown, PublicKey, TicketTransaction,
-        Transaction, address_from_public_key, block_payouts, chain_params, heartbeat_payout_id,
+        Address, Chain, Condition, ConsensusError, ConsensusState, GENESIS_MINER, GENESIS_REWARD,
+        HEARTBEAT_TARGET_INTERVAL_SECS, Hash, HeartbeatBlock, HtlcCondition, KeyRef,
+        LEDGER_TARGET_INTERVAL_HEARTBEATS, MAX_TARGET, MAX_TICKET_DURATION, OutPoint,
+        PayoutBreakdown, PublicKey, TicketTransaction, Transaction, Witness,
+        address_from_public_key, block_payouts, chain_params, heartbeat_payout_id,
         ledger_settlement_id, minimum_ticket_budget, sidecar_winner, split_transaction_fees,
         subsidy, tagged_hash, ticket_fee, ticket_input_state, ticket_lifecycle_length,
     },
@@ -178,6 +182,154 @@ pub struct LedgerTransactionRequest {
     pub recipient: String,
     pub amount: u64,
     pub fee: u64,
+}
+
+/// An HTLC condition in API form: hashes and Ed25519 public keys as hex.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HtlcConditionJson {
+    pub payment_hash: String,
+    pub recipient: String,
+    pub refund: String,
+    pub timeout_height: u64,
+}
+
+impl HtlcConditionJson {
+    fn from_condition(condition: &HtlcCondition) -> Self {
+        Self {
+            payment_hash: hex(&condition.payment_hash),
+            recipient: hex(&condition.recipient.public_key),
+            refund: hex(&condition.refund.public_key),
+            timeout_height: condition.timeout_height,
+        }
+    }
+
+    fn to_condition(&self) -> Result<HtlcCondition> {
+        Ok(HtlcCondition {
+            payment_hash: decode_hex_32(&self.payment_hash, "payment hash")?,
+            recipient: KeyRef::ed25519(decode_hex_32(&self.recipient, "recipient key")?),
+            refund: KeyRef::ed25519(decode_hex_32(&self.refund, "refund key")?),
+            timeout_height: self.timeout_height,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SwapKeyRequest {
+    pub payment_hash: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SwapKeyResponse {
+    pub public_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HtlcLockRequest {
+    pub payment_hash: String,
+    /// The counterparty's Ed25519 key, which claims the HTLC with the preimage.
+    pub recipient: String,
+    pub timeout_height: u64,
+    pub amount: u64,
+    pub fee: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HtlcLockResponse {
+    pub id: String,
+    pub fee: u64,
+    pub output_index: u32,
+    pub address: String,
+    /// Keep this: an HTLC can only be spent by revealing its condition, and the condition names
+    /// the counterparty's key, which the seed cannot restore.
+    pub condition: HtlcConditionJson,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HtlcSpendRequest {
+    pub transaction_id: String,
+    pub output_index: u32,
+    pub condition: HtlcConditionJson,
+    /// Required to claim; refunds take none.
+    #[serde(default)]
+    pub preimage: Option<String>,
+    pub fee: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HtlcStatusQuery {
+    /// The Heartbeat height at which the HTLC was locked; spends are searched from there on, at
+    /// most [`MAX_HTLC_STATUS_SEARCH`] Heartbeats back.
+    pub from_height: u64,
+}
+
+/// How far back a status lookup searches blocks for a spend, as it walks them under the node lock.
+/// The wallet's longest HTLC timeout plus as much again, so a refund made long after the timeout
+/// is still found; an older spend reads as not found.
+const MAX_HTLC_STATUS_SEARCH: u64 = 2 * MAX_HTLC_TIMEOUT_HEARTBEATS;
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum HtlcStatusView {
+    Unspent {
+        owner: String,
+        value: u64,
+    },
+    Pending {
+        transaction_id: String,
+        branch: &'static str,
+        preimage: Option<String>,
+    },
+    Spent {
+        transaction_id: String,
+        heartbeat_height: u64,
+        branch: &'static str,
+        preimage: Option<String>,
+    },
+    NotFound,
+}
+
+impl HtlcStatusView {
+    fn branch(witness: &Witness) -> (&'static str, Option<String>) {
+        match witness {
+            Witness::Key { .. } => ("key", None),
+            Witness::HtlcClaim { preimage, .. } => ("claim", Some(hex(preimage))),
+            Witness::HtlcRefund { .. } => ("refund", None),
+        }
+    }
+
+    fn from_status(status: HtlcStatus) -> Self {
+        match status {
+            HtlcStatus::Unspent { owner, value } => Self::Unspent {
+                owner: hex(&owner),
+                value,
+            },
+            HtlcStatus::Pending {
+                transaction_id,
+                witness,
+            } => {
+                let (branch, preimage) = Self::branch(&witness);
+                Self::Pending {
+                    transaction_id: hex(&transaction_id),
+                    branch,
+                    preimage,
+                }
+            }
+            HtlcStatus::Spent {
+                transaction_id,
+                heartbeat_height,
+                witness,
+            } => {
+                let (branch, preimage) = Self::branch(&witness);
+                Self::Spent {
+                    transaction_id: hex(&transaction_id),
+                    heartbeat_height,
+                    branch,
+                    preimage,
+                }
+            }
+            HtlcStatus::NotFound => Self::NotFound,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -517,9 +669,21 @@ const MAX_PUBLIC_TRANSACTION_JSON_BYTES: usize = 1024 * 1024;
 pub struct BlockInputView {
     pub transaction_id: String,
     pub output_index: u32,
+    /// The key that signed this input. For an HTLC spend that is the claim or refund key, which
+    /// did not own the output: `owner` did.
     pub public_key: String,
     pub signature: String,
     pub value: Option<u64>,
+    /// The owner address of the spent output. Absent in details stored before HTLCs existed,
+    /// where it is always the address of `public_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// For an HTLC spend: `claim` or `refund`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub htlc_branch: Option<String>,
+    /// The preimage an HTLC claim revealed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preimage: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -845,6 +1009,10 @@ pub fn router(state: ConsensusHttpState) -> Router {
         .route("/api/wallet", post(access_wallet))
         .route("/api/wallet/addresses", post(wallet_addresses))
         .route("/api/ledger-transactions", post(submit_transaction))
+        .route("/api/wallet/swap-key", post(swap_key))
+        .route("/api/wallet/htlc", post(lock_htlc))
+        .route("/api/wallet/htlc/claim", post(claim_htlc))
+        .route("/api/wallet/htlc/refund", post(refund_htlc))
         .route("/api/mining-tickets", post(submit_ticket))
         .route("/api/hash-mining", post(set_heartbeat_mining))
         .route("/api/ledger-mining", post(set_ledger_mining))
@@ -873,6 +1041,10 @@ pub fn router(state: ConsensusHttpState) -> Router {
         .route("/api/wallet/mining-summary", get(wallet_mining_summary))
         .route("/api/peer-targets", get(peer_targets))
         .route("/api/mining-ticket-quote", get(mining_ticket_quote))
+        .route(
+            "/api/htlc/{transaction_id}/{output_index}",
+            get(htlc_status),
+        )
         .merge(management)
         .with_state(state)
 }
@@ -2138,12 +2310,21 @@ fn transaction_view(
             .inputs
             .iter()
             .map(|input| {
-                input_view(
+                let mut view = input_view(
                     &input.previous_output,
                     &input.signer().map_or([0; 32], |signer| signer.public_key),
                     input.signature(),
                     parent_state,
-                )
+                );
+                view.owner = Some(hex(&input.owner()));
+                (view.htlc_branch, view.preimage) = match &input.witness {
+                    Witness::Key { .. } => (None, None),
+                    Witness::HtlcClaim { preimage, .. } => {
+                        (Some("claim".to_owned()), Some(hex(preimage)))
+                    }
+                    Witness::HtlcRefund { .. } => (Some("refund".to_owned()), None),
+                };
+                view
             })
             .collect(),
         outputs: transaction.outputs.iter().map(output_view).collect(),
@@ -2238,6 +2419,9 @@ fn input_view(
         value: state
             .and_then(|state| state.utxos.get(previous_output))
             .map(|output| output.value),
+        owner: Some(hex(&address_from_public_key(public_key))),
+        htlc_branch: None,
+        preimage: None,
     }
 }
 
@@ -2932,6 +3116,122 @@ async fn submit_transaction(
         id: hex(&receipt.id),
         fee: receipt.fee,
     }))
+}
+
+fn bad_request(error: impl std::fmt::Display) -> ApiErrorResponse {
+    api_error(StatusCode::BAD_REQUEST, error.to_string())
+}
+
+async fn swap_key(
+    State(state): State<ConsensusHttpState>,
+    Json(request): Json<SwapKeyRequest>,
+) -> ApiResult<SwapKeyResponse> {
+    let wallet = unlocked_wallet(&state)?;
+    let payment_hash = decode_hex_32(&request.payment_hash, "payment hash").map_err(bad_request)?;
+    Ok(Json(SwapKeyResponse {
+        public_key: hex(&wallet.swap_key(&payment_hash).public_key),
+    }))
+}
+
+async fn lock_htlc(
+    State(state): State<ConsensusHttpState>,
+    Json(request): Json<HtlcLockRequest>,
+) -> ApiResult<HtlcLockResponse> {
+    let wallet = unlocked_wallet(&state)?;
+    let payment_hash = decode_hex_32(&request.payment_hash, "payment hash").map_err(bad_request)?;
+    let recipient = decode_hex_32(&request.recipient, "recipient key").map_err(bad_request)?;
+    let condition = wallet.htlc_condition(
+        payment_hash,
+        KeyRef::ed25519(recipient),
+        request.timeout_height,
+    );
+    let mut node = state.node.lock().await;
+    let receipt = wallet
+        .submit_htlc_lock(&mut node, &condition, request.amount, request.fee)
+        .map_err(bad_request)?;
+    if let (Some(relay), Some(transaction)) =
+        (&state.relay, node.pending_transaction(&receipt.id).cloned())
+    {
+        relay.transactions(vec![transaction]);
+    }
+    Ok(Json(HtlcLockResponse {
+        id: hex(&receipt.id),
+        fee: receipt.fee,
+        output_index: 0,
+        address: hex(&Condition::Htlc(condition.clone()).address()),
+        condition: HtlcConditionJson::from_condition(&condition),
+    }))
+}
+
+async fn claim_htlc(
+    State(state): State<ConsensusHttpState>,
+    Json(request): Json<HtlcSpendRequest>,
+) -> ApiResult<SubmissionResponse> {
+    let preimage = request
+        .preimage
+        .as_deref()
+        .ok_or_else(|| bad_request("claiming an HTLC needs its preimage"))?;
+    let preimage = decode_hex_32(preimage, "preimage").map_err(bad_request)?;
+    spend_htlc(state, request, HtlcSpend::Claim { preimage }).await
+}
+
+async fn refund_htlc(
+    State(state): State<ConsensusHttpState>,
+    Json(request): Json<HtlcSpendRequest>,
+) -> ApiResult<SubmissionResponse> {
+    if request.preimage.is_some() {
+        return Err(bad_request("a refund takes no preimage"));
+    }
+    spend_htlc(state, request, HtlcSpend::Refund).await
+}
+
+async fn spend_htlc(
+    state: ConsensusHttpState,
+    request: HtlcSpendRequest,
+    spend: HtlcSpend,
+) -> ApiResult<SubmissionResponse> {
+    let wallet = unlocked_wallet(&state)?;
+    let point = OutPoint {
+        transaction_id: decode_hex_32(&request.transaction_id, "transaction id")
+            .map_err(bad_request)?,
+        output_index: request.output_index,
+    };
+    let condition = request.condition.to_condition().map_err(bad_request)?;
+    let mut node = state.node.lock().await;
+    let receipt = wallet
+        .submit_htlc_spend(&mut node, point, &condition, spend, request.fee)
+        .map_err(bad_request)?;
+    if let (Some(relay), Some(transaction)) =
+        (&state.relay, node.pending_transaction(&receipt.id).cloned())
+    {
+        relay.transactions(vec![transaction]);
+    }
+    Ok(Json(SubmissionResponse {
+        id: hex(&receipt.id),
+        fee: receipt.fee,
+    }))
+}
+
+async fn htlc_status(
+    State(state): State<ConsensusHttpState>,
+    Path((transaction_id, output_index)): Path<(String, u32)>,
+    Query(query): Query<HtlcStatusQuery>,
+) -> ApiResult<HtlcStatusView> {
+    let point = OutPoint {
+        transaction_id: decode_hex_32(&transaction_id, "transaction id").map_err(bad_request)?,
+        output_index,
+    };
+    let node = state.node.lock().await;
+    // The mempool and the UTXO set answer for an HTLC of any age; only the block search is bounded.
+    let from_height = query.from_height.max(
+        node.chain()
+            .tip()
+            .height
+            .saturating_sub(MAX_HTLC_STATUS_SEARCH),
+    );
+    Ok(Json(HtlcStatusView::from_status(
+        node.htlc_status(&point, from_height),
+    )))
 }
 
 async fn submit_ticket(
@@ -3746,10 +4046,14 @@ mod tests {
     #[tokio::test]
     async fn every_management_route_refuses_a_wrong_or_malformed_token() {
         const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-        const ROUTES: [&str; 9] = [
+        const ROUTES: [&str; 13] = [
             "/api/wallet",
             "/api/wallet/addresses",
             "/api/ledger-transactions",
+            "/api/wallet/swap-key",
+            "/api/wallet/htlc",
+            "/api/wallet/htlc/claim",
+            "/api/wallet/htlc/refund",
             "/api/mining-tickets",
             "/api/hash-mining",
             "/api/ledger-mining",
@@ -5035,6 +5339,269 @@ mod tests {
         let built = block_detail_view(&block, Some(&parent)).unwrap();
         assert_eq!(stored, serde_json::to_value(built).unwrap());
         assert_eq!(store.block_detail(&hex(&[9; 32])).unwrap(), None);
+    }
+
+    async fn call(
+        state: &ConsensusHttpState,
+        request: Request<Body>,
+    ) -> (StatusCode, serde_json::Value) {
+        let response = router(state.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// Mines Heartbeats with Ledger blocks won by `wallet` until `done` holds for the node.
+    async fn mine_until(
+        state: &ConsensusHttpState,
+        wallet: &Wallet,
+        mut done: impl FnMut(&Node<ConsensusChainStore>) -> bool,
+    ) {
+        for attempt in 0_u64..400 {
+            let mut node = state.node.lock().await;
+            if done(&node) {
+                return;
+            }
+            if node.status().tracked_tickets == 0 && node.pending_ticket_count() == 0 {
+                let tip = node.chain().tip();
+                let budget = minimum_ticket_budget(
+                    LEDGER_TARGET_INTERVAL_HEARTBEATS,
+                    subsidy(tip.ledger_blocks, tip.minted).unwrap(),
+                )
+                .unwrap();
+                wallet
+                    .submit_ticket(
+                        &mut node,
+                        TicketParameters {
+                            budget,
+                            duration: LEDGER_TARGET_INTERVAL_HEARTBEATS,
+                            fee: 1,
+                            mining_public_key: wallet.public_key(),
+                            lottery_seed: tagged_hash(
+                                b"IUNA-HTTP-HTLC-TEST-v1",
+                                &attempt.to_be_bytes(),
+                            ),
+                        },
+                    )
+                    .unwrap();
+            }
+            let timestamp = node
+                .chain()
+                .tip()
+                .tip_timestamp
+                .saturating_add(HEARTBEAT_TARGET_INTERVAL_SECS);
+            for draft in node.candidate_drafts(wallet.public_key()).unwrap() {
+                let candidate = wallet.sign_candidate(draft).unwrap();
+                node.submit_candidate(candidate).unwrap();
+            }
+            node.mine_next(timestamp, wallet.public_key()).unwrap();
+        }
+        panic!("the chain did not reach the expected state");
+    }
+
+    #[tokio::test]
+    async fn htlcs_are_locked_claimed_and_refunded_through_the_api() {
+        use crate::app::wallet_commands::MIN_HTLC_TIMEOUT_HEARTBEATS;
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        let directory = tempfile::tempdir().unwrap();
+        let wallet = Arc::new(Wallet::from_seed([43; 32]));
+        let state = management_state(&directory, Arc::clone(&wallet), TOKEN);
+        let post = |path: &str, body: serde_json::Value| {
+            call(&state, json_request(path, body.to_string(), Some(TOKEN)))
+        };
+        let status_of = |id: &str, from_height: u64| {
+            let path = format!("/api/htlc/{id}/0?from_height={from_height}");
+            call(&state, Request::get(path).body(Body::empty()).unwrap())
+        };
+        let (status, _) = post("/api/hash-mining", serde_json::json!({ "enabled": true })).await;
+        assert_eq!(status, StatusCode::OK);
+        let preimage = [61; 32];
+        let payment_hash = hex(&Sha256::digest(preimage));
+        let (status, key) = post(
+            "/api/wallet/swap-key",
+            serde_json::json!({ "payment_hash": payment_hash }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let hash_bytes = decode_hex_32(&payment_hash, "hash").unwrap();
+        let own_key = hex(&wallet.swap_key(&hash_bytes).public_key);
+        assert_eq!(key["public_key"], own_key);
+        // The counterparty claims with its own wallet's swap key for the same hash.
+        let counterparty = Wallet::from_seed([44; 32]);
+        let recipient = hex(&counterparty.swap_key(&hash_bytes).public_key);
+        let lock_to = |recipient: &str, timeout_height: u64| {
+            post(
+                "/api/wallet/htlc",
+                serde_json::json!({
+                    "payment_hash": payment_hash,
+                    "recipient": recipient,
+                    "timeout_height": timeout_height,
+                    "amount": 1_000_000,
+                    "fee": 100,
+                }),
+            )
+        };
+        let lock = |timeout_height: u64| lock_to(&recipient, timeout_height);
+
+        // Before activation an HTLC could not be spent, so the wallet refuses to lock one.
+        let (status, refused) = lock(1_000).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+        let ready = chain_params().transaction_v4_height + crate::consensus::WINNER_WINDOW;
+        mine_until(&state, &wallet, |node| {
+            let tip = node.chain().tip();
+            tip.height >= ready && wallet.balance(tip) >= 3_000_000
+        })
+        .await;
+        let tip_height = |node: &Node<ConsensusChainStore>| node.chain().tip().height;
+        let locked_at = tip_height(&*state.node.lock().await);
+
+        // Locks nobody could claim, or whose timeout is out of range, are refused.
+        let not_a_point = (0_u8..=255)
+            .map(|byte| [byte; 32])
+            .find(|key| ed25519_dalek::VerifyingKey::from_bytes(key).is_err())
+            .unwrap();
+        for (recipient, timeout) in [
+            (own_key.clone(), locked_at + 1_000),
+            (hex(&not_a_point), locked_at + 1_000),
+            (
+                recipient.clone(),
+                locked_at + MIN_HTLC_TIMEOUT_HEARTBEATS - 1,
+            ),
+            (
+                recipient.clone(),
+                locked_at + MAX_HTLC_TIMEOUT_HEARTBEATS + 1,
+            ),
+        ] {
+            let (status, refused) = lock_to(&recipient, timeout).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        }
+
+        // Claim: lock, wait for the HTLC, claim with the preimage, then read it back.
+        let (status, locked) = lock(locked_at + 1_000).await;
+        assert_eq!(status, StatusCode::OK, "{locked}");
+        assert_eq!(locked["output_index"], 0);
+        assert_eq!(locked["condition"]["recipient"], recipient);
+        let lock_id = locked["id"].as_str().unwrap().to_owned();
+        let point = OutPoint {
+            transaction_id: decode_hex_32(&lock_id, "id").unwrap(),
+            output_index: 0,
+        };
+        assert_eq!(
+            status_of(&lock_id, locked_at).await.1["status"],
+            "not_found"
+        );
+        mine_until(&state, &wallet, |node| {
+            node.chain().tip().utxos.contains_key(&point)
+        })
+        .await;
+        let (_, unspent) = status_of(&lock_id, locked_at).await;
+        assert_eq!(unspent["status"], "unspent");
+        assert_eq!(unspent["value"], 1_000_000);
+        assert_eq!(unspent["owner"], locked["address"]);
+
+        let claim = |preimage: [u8; 32]| {
+            post(
+                "/api/wallet/htlc/claim",
+                serde_json::json!({
+                    "transaction_id": lock_id,
+                    "output_index": 0,
+                    "condition": locked["condition"],
+                    "preimage": hex(&preimage),
+                    "fee": 100,
+                }),
+            )
+        };
+        // This wallet funded the HTLC; only the counterparty holds the recipient key.
+        for preimage in [[0; 32], preimage] {
+            let (status, refused) = claim(preimage).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        }
+        let condition = serde_json::from_value::<HtlcConditionJson>(locked["condition"].clone())
+            .unwrap()
+            .to_condition()
+            .unwrap();
+        let claim_id = counterparty
+            .submit_htlc_spend(
+                &mut *state.node.lock().await,
+                point.clone(),
+                &condition,
+                HtlcSpend::Claim { preimage },
+                100,
+            )
+            .unwrap()
+            .id;
+        let (_, pending) = status_of(&lock_id, locked_at).await;
+        assert_eq!(pending["status"], "pending");
+        assert_eq!(pending["branch"], "claim");
+        assert_eq!(pending["preimage"], hex(&preimage));
+        let item_path = format!("/api/mempool/{}", hex(&claim_id));
+        let (_, item) = call(&state, Request::get(item_path).body(Body::empty()).unwrap()).await;
+        let input = &item["inputs"][0];
+        assert_eq!(input["owner"], locked["address"]);
+        assert_eq!(input["public_key"], recipient);
+        assert_eq!(input["htlc_branch"], "claim");
+        assert_eq!(input["preimage"], hex(&preimage));
+        mine_until(&state, &wallet, |node| {
+            !node.has_pending_transaction(&claim_id)
+                && !node.chain().tip().utxos.contains_key(&point)
+        })
+        .await;
+        let (_, spent) = status_of(&lock_id, locked_at).await;
+        assert_eq!(spent["status"], "spent");
+        assert_eq!(spent["transaction_id"], hex(&claim_id));
+        assert_eq!(spent["branch"], "claim");
+        assert_eq!(spent["preimage"], hex(&preimage));
+        // An HTLC older than the block search still reads as unspent or pending; only an old
+        // spend is out of reach.
+        assert_eq!(status_of(&lock_id, 0).await.1["status"], "spent");
+
+        // Refund: refuse an early refund, refund once the timeout passed.
+        let locked_at = tip_height(&*state.node.lock().await);
+        let timeout = locked_at + 2 * MIN_HTLC_TIMEOUT_HEARTBEATS;
+        let (status, locked) = lock(timeout).await;
+        assert_eq!(status, StatusCode::OK, "{locked}");
+        let lock_id = locked["id"].as_str().unwrap().to_owned();
+        let point = OutPoint {
+            transaction_id: decode_hex_32(&lock_id, "id").unwrap(),
+            output_index: 0,
+        };
+        let refund = || {
+            post(
+                "/api/wallet/htlc/refund",
+                serde_json::json!({
+                    "transaction_id": lock_id,
+                    "output_index": 0,
+                    "condition": locked["condition"],
+                    "fee": 100,
+                }),
+            )
+        };
+        mine_until(&state, &wallet, |node| {
+            node.chain().tip().utxos.contains_key(&point)
+        })
+        .await;
+        assert!(tip_height(&*state.node.lock().await) < timeout);
+        let (status, early) = refund().await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{early}");
+        mine_until(&state, &wallet, |node| tip_height(node) >= timeout).await;
+        let (status, refunded) = refund().await;
+        assert_eq!(status, StatusCode::OK, "{refunded}");
+        let refund_id = decode_hex_32(refunded["id"].as_str().unwrap(), "id").unwrap();
+        mine_until(&state, &wallet, |node| {
+            !node.has_pending_transaction(&refund_id)
+                && !node.chain().tip().utxos.contains_key(&point)
+        })
+        .await;
+        let (_, spent) = status_of(&lock_id, locked_at).await;
+        assert_eq!(spent["status"], "spent");
+        assert_eq!(spent["branch"], "refund");
+        assert_eq!(spent["preimage"], serde_json::Value::Null);
     }
 
     #[tokio::test]
