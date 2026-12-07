@@ -1048,7 +1048,7 @@ async fn public_wallet_view(
             transaction
                 .inputs
                 .iter()
-                .any(|input| address_from_public_key(&input.public_key) == address)
+                .any(|input| input.owner() == address)
         })
         .map(|transaction| hex(&transaction.id()))
         .collect();
@@ -1119,7 +1119,7 @@ async fn public_wallet_addresses(
             transaction
                 .inputs
                 .iter()
-                .any(|input| requested.contains(&address_from_public_key(&input.public_key)))
+                .any(|input| requested.contains(&input.owner()))
         })
         .map(|transaction| hex(&transaction.id()))
         .collect();
@@ -1227,7 +1227,7 @@ fn transaction_activity(
     let owned_inputs = transaction
         .inputs
         .iter()
-        .filter(|input| owners.contains(&address_from_public_key(&input.public_key)))
+        .filter(|input| owners.contains(&input.owner()))
         .try_fold(0_u64, |total, input| {
             let value = block_outputs
                 .get(&input.previous_output)
@@ -1265,8 +1265,8 @@ fn transaction_activity(
             transaction
                 .inputs
                 .iter()
-                .find(|input| !owners.contains(&address_from_public_key(&input.public_key)))
-                .map(|input| hex(&address_from_public_key(&input.public_key))),
+                .find(|input| !owners.contains(&input.owner()))
+                .map(|input| hex(&input.owner())),
         ),
         std::cmp::Ordering::Equal => ("self", 0, None),
     };
@@ -2140,8 +2140,8 @@ fn transaction_view(
             .map(|input| {
                 input_view(
                     &input.previous_output,
-                    &input.public_key,
-                    &input.signature,
+                    &input.signer().map_or([0; 32], |signer| signer.public_key),
+                    input.signature(),
                     parent_state,
                 )
             })
@@ -3279,7 +3279,7 @@ mod tests {
 
     #[test]
     fn transaction_activity_reports_the_wallet_balance_delta() {
-        use crate::consensus::{Input, Output};
+        use crate::consensus::{Condition, Input, KeyRef, Output, Witness};
 
         let (_, mut state) = pinned_genesis().unwrap();
         let public_key = [9; 32];
@@ -3299,8 +3299,10 @@ mod tests {
             version: PROTOCOL_VERSION,
             inputs: vec![Input {
                 previous_output: point,
-                public_key,
-                signature: Vec::new(),
+                condition: Condition::Key(KeyRef::ed25519(public_key)),
+                witness: Witness::Key {
+                    signature: Vec::new(),
+                },
             }],
             outputs: vec![
                 Output {
@@ -3327,7 +3329,7 @@ mod tests {
 
     #[test]
     fn old_spends_are_priced_from_projected_input_values_without_a_state() {
-        use crate::consensus::{Input, Output};
+        use crate::consensus::{Condition, Input, KeyRef, Output, Witness};
 
         let public_key = [9; 32];
         let owner = address_from_public_key(&public_key);
@@ -3378,8 +3380,10 @@ mod tests {
                     transaction_id: [8; 32],
                     output_index: 0,
                 },
-                public_key,
-                signature: Vec::new(),
+                condition: Condition::Key(KeyRef::ed25519(public_key)),
+                witness: Witness::Key {
+                    signature: Vec::new(),
+                },
             }],
             outputs: vec![Output {
                 owner: [7; 32],
@@ -4159,7 +4163,9 @@ mod tests {
 
     #[tokio::test]
     async fn public_wallet_api_views_utxos_and_accepts_signed_transactions() {
-        use crate::consensus::{GENESIS_REWARD, Input, OutPoint, Output, PROTOCOL_VERSION};
+        use crate::consensus::{
+            Condition, GENESIS_REWARD, Input, KeyRef, OutPoint, Output, PROTOCOL_VERSION, Witness,
+        };
 
         const GENESIS_SEED: [u8; 32] = [
             0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec,
@@ -4222,8 +4228,10 @@ mod tests {
                         transaction_id: [u8::try_from(index % 251).unwrap(); 32],
                         output_index: index,
                     },
-                    public_key: [255; 32],
-                    signature: vec![255; 64],
+                    condition: Condition::Key(KeyRef::ed25519([255; 32])),
+                    witness: Witness::Key {
+                        signature: vec![255; 64],
+                    },
                 })
                 .collect(),
             outputs: vec![Output {

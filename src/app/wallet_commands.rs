@@ -225,10 +225,8 @@ impl Wallet {
             version: PROTOCOL_VERSION,
             inputs: selected
                 .into_iter()
-                .map(|(previous_output, key)| Input {
-                    previous_output,
-                    public_key: key.verifying_key().to_bytes(),
-                    signature: Vec::new(),
+                .map(|(previous_output, key)| {
+                    Input::key(previous_output, key.verifying_key().to_bytes())
                 })
                 .collect(),
             outputs,
@@ -243,10 +241,11 @@ impl Wallet {
         )?;
         let digests = transaction.signing_digests(&values)?;
         for index in 0..transaction.inputs.len() {
-            let key = self
-                .key_for_public_key(&transaction.inputs[index].public_key)
+            let key = transaction.inputs[index]
+                .signer()
+                .and_then(|signer| self.key_for_public_key(&signer.public_key))
                 .ok_or_else(|| anyhow::anyhow!("selected Ledger input key is unavailable"))?;
-            transaction.inputs[index].signature =
+            *transaction.inputs[index].signature_mut() =
                 self.sign_with_key(&key, &digests.digest(index)?).to_vec();
         }
         validate_pending_transaction(state, &transaction)?;
@@ -829,10 +828,7 @@ mod tests {
         let transaction = wallet
             .build_transaction(&state, &BTreeSet::new(), [45; 32], 900, 1)
             .unwrap();
-        assert_eq!(
-            address_from_public_key(&transaction.inputs[0].public_key),
-            wallet.receive_address(0)
-        );
+        assert_eq!(transaction.inputs[0].owner(), wallet.receive_address(0));
         assert_eq!(validate_pending_transaction(&state, &transaction), Ok(1));
     }
 

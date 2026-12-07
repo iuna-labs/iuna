@@ -1261,17 +1261,16 @@ mod tests {
         let signing_key = SigningKey::from_bytes(&GENESIS_SECRET);
         let mut transaction = Transaction {
             version: PROTOCOL_VERSION,
-            inputs: vec![Input {
-                previous_output: node.chain().tip().utxos.keys().next().unwrap().clone(),
-                public_key: GENESIS_MINER,
-                signature: Vec::new(),
-            }],
+            inputs: vec![Input::key(
+                node.chain().tip().utxos.keys().next().unwrap().clone(),
+                GENESIS_MINER,
+            )],
             outputs: vec![Output {
                 owner: [41; 32],
                 value: GENESIS_REWARD - 1,
             }],
         };
-        transaction.inputs[0].signature = signing_key
+        *transaction.inputs[0].signature_mut() = signing_key
             .sign(&transaction.signing_digest(0, &[GENESIS_REWARD]).unwrap())
             .to_bytes()
             .to_vec();
@@ -1376,7 +1375,7 @@ mod tests {
         assert_eq!(crate::consensus::signature_verifications(), before);
 
         // The cache holds only what verified: another signature on the same message is checked.
-        tampered.inputs[0].signature[0] ^= 1;
+        tampered.inputs[0].signature_mut()[0] ^= 1;
         let mut fresh = Node::open(MemoryRepository::default()).unwrap();
         assert!(fresh.submit_transaction(tampered).is_err());
         assert_eq!(crate::consensus::signature_verifications(), before + 1);
@@ -1482,7 +1481,7 @@ mod tests {
         let mut node = Node::open(MemoryRepository::default()).unwrap();
         let mut free = signed_genesis_transaction(&node);
         free.outputs[0].value = GENESIS_REWARD;
-        free.inputs[0].signature = vec![0; 64];
+        *free.inputs[0].signature_mut() = vec![0; 64];
         let error = node.submit_transaction(free).unwrap_err();
         assert!(
             format!("{error:#}").contains("below the relay minimum"),
@@ -1862,17 +1861,13 @@ mod tests {
     fn genesis_payment(spent: &(OutPoint, Output), owner: Address, fee: Amount) -> Transaction {
         let mut transaction = Transaction {
             version: PROTOCOL_VERSION,
-            inputs: vec![Input {
-                previous_output: spent.0.clone(),
-                public_key: GENESIS_MINER,
-                signature: Vec::new(),
-            }],
+            inputs: vec![Input::key(spent.0.clone(), GENESIS_MINER)],
             outputs: vec![Output {
                 owner,
                 value: spent.1.value - fee,
             }],
         };
-        transaction.inputs[0].signature = SigningKey::from_bytes(&GENESIS_SECRET)
+        *transaction.inputs[0].signature_mut() = SigningKey::from_bytes(&GENESIS_SECRET)
             .sign(&transaction.signing_digest(0, &[spent.1.value]).unwrap())
             .to_bytes()
             .to_vec();

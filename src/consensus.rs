@@ -22,11 +22,15 @@ use sha2::{Digest, Sha256};
 pub type Amount = u64;
 pub type Hash = [u8; 32];
 pub type PublicKey = [u8; 32];
-/// A domain-separated commitment to the Ed25519 public key that may spend an output.
-/// The key itself is revealed only by the spending input.
+/// A domain-separated commitment to the [`Condition`] under which an output may be spent, usually
+/// one Ed25519 key. The condition itself is revealed only by the spending input.
 pub type Address = [u8; 32];
 
 pub const PROTOCOL_VERSION: u16 = 3;
+/// Ledger transactions of this version name a spend [`Condition`] and a [`Witness`] per input
+/// instead of only an Ed25519 key. Version [`PROTOCOL_VERSION`] transactions stay valid with their
+/// original encoding; Heartbeat headers, tickets and candidates keep [`PROTOCOL_VERSION`].
+pub const TRANSACTION_VERSION: u16 = 4;
 pub const UNITS_PER_IUNA: Amount = 100_000_000;
 pub const MAX_MONEY: Amount = 4_207_680_100_000_000;
 pub const GENESIS_REWARD: Amount = UNITS_PER_IUNA;
@@ -235,13 +239,247 @@ pub struct Output {
     pub value: Amount,
 }
 
+/// The only signature scheme so far. Keys carry a scheme byte so another one, such as a
+/// post-quantum scheme, can be added as a new value instead of a new encoding.
+pub const SCHEME_ED25519: u8 = 0;
+
+/// A public key together with the scheme its signatures use.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Input {
-    pub previous_output: OutPoint,
+pub struct KeyRef {
+    pub scheme: u8,
     pub public_key: PublicKey,
+}
+
+impl KeyRef {
+    pub fn ed25519(public_key: PublicKey) -> Self {
+        Self {
+            scheme: SCHEME_ED25519,
+            public_key,
+        }
+    }
+
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(self.scheme);
+        put_bytes(out, &self.public_key);
+    }
+}
+
+/// Spendable by `recipient` with the preimage of `payment_hash`, or by `refund` from the Ledger
+/// reference height `timeout_height` on. The hash is plain SHA-256 of a 32-byte preimage, as in
+/// Bitcoin hash time-locked contracts, so one secret can lock both sides of an atomic swap.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HtlcCondition {
+    pub payment_hash: Hash,
+    pub recipient: KeyRef,
+    pub refund: KeyRef,
+    pub timeout_height: u64,
+}
+
+/// What an output's owner address commits to. An input reveals it when it spends the output.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Condition {
+    Key(KeyRef),
+    Htlc(HtlcCondition),
+}
+
+impl Condition {
+    /// The owner address that commits to this condition. An Ed25519 key keeps the original
+    /// address formula, so every output created before conditions existed stays spendable.
+    pub fn address(&self) -> Address {
+        match self {
+            Self::Key(key) if key.scheme == SCHEME_ED25519 => {
+                address_from_public_key(&key.public_key)
+            }
+            _ => tagged_hash(b"IUNA-CONDITION-v1", &self.canonical()),
+        }
+    }
+
+    fn canonical(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.put(&mut out);
+        out
+    }
+
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Key(key) => {
+                out.push(0);
+                key.put(out);
+            }
+            Self::Htlc(htlc) => {
+                out.push(1);
+                out.extend_from_slice(&htlc.payment_hash);
+                htlc.recipient.put(out);
+                htlc.refund.put(out);
+                put_u64(out, htlc.timeout_height);
+            }
+        }
+    }
+}
+
+/// The data that satisfies a [`Condition`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Witness {
+    Key { signature: Vec<u8> },
+    HtlcClaim { preimage: Hash, signature: Vec<u8> },
+    HtlcRefund { signature: Vec<u8> },
+}
+
+impl Witness {
+    fn tag(&self) -> u8 {
+        match self {
+            Self::Key { .. } => 0,
+            Self::HtlcClaim { .. } => 1,
+            Self::HtlcRefund { .. } => 2,
+        }
+    }
+
     /// Canonical Ed25519 signature bytes. A vector is used because serde does not encode a
     /// portable fixed array larger than 32 bytes; validation requires exactly 64 bytes.
-    pub signature: Vec<u8>,
+    pub fn signature(&self) -> &[u8] {
+        match self {
+            Self::Key { signature }
+            | Self::HtlcClaim { signature, .. }
+            | Self::HtlcRefund { signature } => signature,
+        }
+    }
+
+    pub fn signature_mut(&mut self) -> &mut Vec<u8> {
+        match self {
+            Self::Key { signature }
+            | Self::HtlcClaim { signature, .. }
+            | Self::HtlcRefund { signature } => signature,
+        }
+    }
+
+    fn put_body(&self, out: &mut Vec<u8>) {
+        if let Self::HtlcClaim { preimage, .. } = self {
+            out.extend_from_slice(preimage);
+        }
+        put_bytes(out, self.signature());
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "InputJson", into = "InputJson")]
+pub struct Input {
+    pub previous_output: OutPoint,
+    pub condition: Condition,
+    pub witness: Witness,
+}
+
+impl Input {
+    /// An unsigned input that spends an output owned by an Ed25519 key.
+    pub fn key(previous_output: OutPoint, public_key: PublicKey) -> Self {
+        Self {
+            previous_output,
+            condition: Condition::Key(KeyRef::ed25519(public_key)),
+            witness: Witness::Key {
+                signature: Vec::new(),
+            },
+        }
+    }
+
+    /// The Ed25519 key of an input in the original form: a key condition with a key witness.
+    /// Only such inputs exist in transactions before version 4.
+    pub fn legacy_key(&self) -> Option<&PublicKey> {
+        match (&self.condition, &self.witness) {
+            (Condition::Key(key), Witness::Key { .. }) if key.scheme == SCHEME_ED25519 => {
+                Some(&key.public_key)
+            }
+            _ => None,
+        }
+    }
+
+    /// The key that must sign this input, for the branch its witness takes. `None` when the
+    /// witness does not fit the condition.
+    pub fn signer(&self) -> Option<&KeyRef> {
+        match (&self.condition, &self.witness) {
+            (Condition::Key(key), Witness::Key { .. }) => Some(key),
+            (Condition::Htlc(htlc), Witness::HtlcClaim { .. }) => Some(&htlc.recipient),
+            (Condition::Htlc(htlc), Witness::HtlcRefund { .. }) => Some(&htlc.refund),
+            _ => None,
+        }
+    }
+
+    /// The owner address of the output this input claims to spend.
+    pub fn owner(&self) -> Address {
+        self.condition.address()
+    }
+
+    pub fn signature(&self) -> &[u8] {
+        self.witness.signature()
+    }
+
+    pub fn signature_mut(&mut self) -> &mut Vec<u8> {
+        self.witness.signature_mut()
+    }
+}
+
+/// The stored and relayed JSON form of an input. An Ed25519 key input keeps the shape it had
+/// before conditions existed, so stored blocks decode unchanged; other inputs name their
+/// condition and witness.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum InputJson {
+    Key(KeyInputJson),
+    Conditioned(ConditionedInputJson),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct KeyInputJson {
+    previous_output: OutPoint,
+    public_key: PublicKey,
+    signature: Vec<u8>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ConditionedInputJson {
+    previous_output: OutPoint,
+    condition: Condition,
+    witness: Witness,
+}
+
+impl From<InputJson> for Input {
+    fn from(json: InputJson) -> Self {
+        match json {
+            InputJson::Key(input) => Self {
+                previous_output: input.previous_output,
+                condition: Condition::Key(KeyRef::ed25519(input.public_key)),
+                witness: Witness::Key {
+                    signature: input.signature,
+                },
+            },
+            InputJson::Conditioned(input) => Self {
+                previous_output: input.previous_output,
+                condition: input.condition,
+                witness: input.witness,
+            },
+        }
+    }
+}
+
+impl From<Input> for InputJson {
+    fn from(input: Input) -> Self {
+        match (input.condition, input.witness) {
+            (Condition::Key(key), Witness::Key { signature }) if key.scheme == SCHEME_ED25519 => {
+                Self::Key(KeyInputJson {
+                    previous_output: input.previous_output,
+                    public_key: key.public_key,
+                    signature,
+                })
+            }
+            (condition, witness) => Self::Conditioned(ConditionedInputJson {
+                previous_output: input.previous_output,
+                condition,
+                witness,
+            }),
+        }
+    }
 }
 
 /// The network a signature is valid on, so it cannot be replayed on a fork or relaunch that shares
@@ -358,8 +596,13 @@ impl Transaction {
                 "transaction signing input does not match its inputs",
             ));
         }
+        let domain: &[u8] = if self.legacy_layout() {
+            b"IUNA-TX-SIGN-v1"
+        } else {
+            b"IUNA-TX-SIGN-v2"
+        };
         Ok(SigningDigests::new(
-            b"IUNA-TX-SIGN-v1",
+            domain,
             SigningScope::network(),
             &self.canonical(false),
             input_values,
@@ -370,15 +613,40 @@ impl Transaction {
         self.canonical(true).len()
     }
 
+    /// Whether this transaction uses the encoding from before version 4. That encoding can only
+    /// express Ed25519 key inputs, so any other input selects the version 4 encoding even in an
+    /// older version, which validation then rejects. Two different transactions therefore never
+    /// share an encoding, an ID or a signing digest.
+    fn legacy_layout(&self) -> bool {
+        self.version < TRANSACTION_VERSION
+            && self.inputs.iter().all(|input| input.legacy_key().is_some())
+    }
+
+    /// The signed encoding (`include_signatures == false`) of a version 4 transaction commits to
+    /// each input's full condition and to its witness tag, so a signature covers the branch it
+    /// spends. It leaves out signatures and preimages; a preimage cannot be changed anyway, as its
+    /// hash is part of the condition.
     fn canonical(&self, include_signatures: bool) -> Vec<u8> {
+        let legacy = self.legacy_layout();
         let mut out = Vec::new();
         put_u16(&mut out, self.version);
         put_u32(&mut out, self.inputs.len() as u32);
         for input in &self.inputs {
             put_outpoint(&mut out, &input.previous_output);
-            out.extend_from_slice(&input.public_key);
-            if include_signatures {
-                put_bytes(&mut out, &input.signature);
+            match input.legacy_key() {
+                Some(public_key) if legacy => {
+                    out.extend_from_slice(public_key);
+                    if include_signatures {
+                        put_bytes(&mut out, input.signature());
+                    }
+                }
+                _ => {
+                    input.condition.put(&mut out);
+                    out.push(input.witness.tag());
+                    if include_signatures {
+                        input.witness.put_body(&mut out);
+                    }
+                }
             }
         }
         put_u32(&mut out, self.outputs.len() as u32);
@@ -2306,10 +2574,13 @@ fn check_ledger_batch(
             let previous = utxos
                 .get(&input.previous_output)
                 .ok_or(ConsensusError::Invalid("missing Ledger input"))?;
-            if previous.owner != address_from_public_key(&input.public_key) {
+            if previous.owner != input.owner() {
                 return Err(ConsensusError::Invalid("Ledger input owner mismatch"));
             }
-            verify_signature(&input.public_key, &digests.digest(index)?, &input.signature)?;
+            let signer = input.signer().ok_or(ConsensusError::Invalid(
+                "input witness does not match its condition",
+            ))?;
+            verify_key_signature(signer, &digests.digest(index)?, input.signature())?;
             inputs = checked_add(inputs, previous.value)?;
         }
         let outputs = transaction.outputs.iter().try_fold(0u64, |sum, output| {
@@ -2637,12 +2908,20 @@ fn credit_heartbeat_payout(
 
 fn validate_transaction_shape(transaction: &Transaction) -> Result<()> {
     if transaction.version != PROTOCOL_VERSION
+        || !transaction.legacy_layout()
         || transaction.inputs.is_empty()
         || transaction.outputs.is_empty()
     {
         return Err(ConsensusError::Invalid("invalid transaction shape"));
     }
     Ok(())
+}
+
+fn verify_key_signature(key: &KeyRef, message: &[u8], signature: &[u8]) -> Result<()> {
+    if key.scheme != SCHEME_ED25519 {
+        return Err(ConsensusError::Invalid("unknown signature scheme"));
+    }
+    verify_signature(&key.public_key, message, signature)
 }
 
 /// Signatures already verified, as hashes of key, message and signature. Verification is a pure
@@ -3166,8 +3445,10 @@ mod tests {
                     transaction_id: [1; 32],
                     output_index: 0,
                 },
-                public_key: [2; 32],
-                signature: Vec::new(),
+                condition: Condition::Key(KeyRef::ed25519([2; 32])),
+                witness: Witness::Key {
+                    signature: Vec::new(),
+                },
             });
             let mut sidecar = Sidecar {
                 header: CandidateHeader {
@@ -3184,7 +3465,7 @@ mod tests {
                 transactions: vec![transaction],
             };
             let padding = size - sidecar.canonical().len();
-            sidecar.transactions[0].inputs[0].signature = vec![0; padding];
+            *sidecar.transactions[0].inputs[0].signature_mut() = vec![0; padding];
             assert_eq!(sidecar.canonical().len(), size);
             let mut block = block.clone();
             block.header.candidate_hash = Some(sidecar.header.hash());
@@ -3213,8 +3494,10 @@ mod tests {
             version: PROTOCOL_VERSION,
             inputs: vec![Input {
                 previous_output: point(1, 2),
-                public_key: [3; 32],
-                signature: vec![4; 64],
+                condition: Condition::Key(KeyRef::ed25519([3; 32])),
+                witness: Witness::Key {
+                    signature: vec![4; 64],
+                },
             }],
             outputs: vec![
                 Output {
@@ -4002,17 +4285,13 @@ mod tests {
         );
         let mut transaction = Transaction {
             version: PROTOCOL_VERSION,
-            inputs: vec![Input {
-                previous_output: point,
-                public_key: key.verifying_key().to_bytes(),
-                signature: Vec::new(),
-            }],
+            inputs: vec![Input::key(point, key.verifying_key().to_bytes())],
             outputs: vec![Output {
                 owner: [42; 32],
                 value: 900,
             }],
         };
-        transaction.inputs[0].signature = key
+        *transaction.inputs[0].signature_mut() = key
             .sign(&transaction.signing_digest(0, &[1_000]).unwrap())
             .to_bytes()
             .to_vec();
@@ -4421,11 +4700,7 @@ mod tests {
             version: PROTOCOL_VERSION,
             inputs: coins
                 .iter()
-                .map(|(point, _)| Input {
-                    previous_output: point.clone(),
-                    public_key: GENESIS_MINER,
-                    signature: Vec::new(),
-                })
+                .map(|(point, _)| Input::key(point.clone(), GENESIS_MINER))
                 .collect(),
             outputs: outputs
                 .iter()
@@ -4437,7 +4712,7 @@ mod tests {
         };
         let values = coin_values(coins);
         for index in 0..coins.len() {
-            transaction.inputs[index].signature = key
+            *transaction.inputs[index].signature_mut() = key
                 .sign(&transaction.signing_digest(index, &values).unwrap())
                 .to_bytes()
                 .to_vec();
@@ -4763,11 +5038,7 @@ mod tests {
         };
         let transaction = Transaction {
             version: PROTOCOL_VERSION,
-            inputs: vec![Input {
-                previous_output: point.clone(),
-                public_key: [5; 32],
-                signature: Vec::new(),
-            }],
+            inputs: vec![Input::key(point.clone(), [5; 32])],
             outputs: vec![Output {
                 owner: [6; 32],
                 value: 7,
@@ -4854,18 +5125,14 @@ mod tests {
         let point = genesis.utxos.keys().next().unwrap().clone();
         let mut transaction = Transaction {
             version: PROTOCOL_VERSION,
-            inputs: vec![Input {
-                previous_output: point,
-                public_key: GENESIS_MINER,
-                signature: Vec::new(),
-            }],
+            inputs: vec![Input::key(point, GENESIS_MINER)],
             outputs: vec![Output {
                 owner: [41; 32],
                 value: 1,
             }],
         };
         let sign = |transaction: &mut Transaction, value| {
-            transaction.inputs[0].signature = signing_key
+            *transaction.inputs[0].signature_mut() = signing_key
                 .sign(&transaction.signing_digest(0, &[value]).unwrap())
                 .to_bytes()
                 .to_vec();
@@ -5282,17 +5549,16 @@ mod tests {
         };
         let mut transaction = Transaction {
             version: PROTOCOL_VERSION,
-            inputs: vec![Input {
-                previous_output: point.clone(),
-                public_key: spending_key.verifying_key().to_bytes(),
-                signature: Vec::new(),
-            }],
+            inputs: vec![Input::key(
+                point.clone(),
+                spending_key.verifying_key().to_bytes(),
+            )],
             outputs: vec![Output {
                 owner: [32; 32],
                 value: 900,
             }],
         };
-        transaction.inputs[0].signature = spending_key
+        *transaction.inputs[0].signature_mut() = spending_key
             .sign(&transaction.signing_digest(0, &[1_000]).unwrap())
             .to_bytes()
             .to_vec();
@@ -5376,6 +5642,209 @@ mod tests {
         );
     }
 
+    fn htlc_transaction(witness: Witness) -> Transaction {
+        Transaction {
+            version: TRANSACTION_VERSION,
+            inputs: vec![Input {
+                previous_output: OutPoint {
+                    transaction_id: [1; 32],
+                    output_index: 2,
+                },
+                condition: Condition::Htlc(HtlcCondition {
+                    payment_hash: [3; 32],
+                    recipient: KeyRef::ed25519([4; 32]),
+                    refund: KeyRef::ed25519([5; 32]),
+                    timeout_height: 6,
+                }),
+                witness,
+            }],
+            outputs: vec![Output {
+                owner: [7; 32],
+                value: 8,
+            }],
+        }
+    }
+
+    fn claim_witness(preimage: u8) -> Witness {
+        Witness::HtlcClaim {
+            preimage: [preimage; 32],
+            signature: vec![9; 64],
+        }
+    }
+
+    fn refund_witness() -> Witness {
+        Witness::HtlcRefund {
+            signature: vec![9; 64],
+        }
+    }
+
+    fn key_transaction(version: u16, key: KeyRef) -> Transaction {
+        Transaction {
+            version,
+            inputs: vec![Input {
+                previous_output: OutPoint {
+                    transaction_id: [1; 32],
+                    output_index: 2,
+                },
+                condition: Condition::Key(key),
+                witness: Witness::Key {
+                    signature: vec![4; 64],
+                },
+            }],
+            outputs: vec![Output {
+                owner: [5; 32],
+                value: 6,
+            }],
+        }
+    }
+
+    /// Like [`derived_ids_and_roots_match_their_known_answers`], for the version 4 encoding.
+    #[test]
+    fn version_4_encoding_matches_its_known_answers() {
+        let claim = htlc_transaction(claim_witness(10));
+        let refund = htlc_transaction(refund_witness());
+        let key = key_transaction(TRANSACTION_VERSION, KeyRef::ed25519([3; 32]));
+        let actual = [
+            ("htlc address", claim.inputs[0].owner()),
+            ("htlc claim id", claim.id()),
+            (
+                "htlc claim signing digest",
+                claim.signing_digest(0, &[11]).unwrap(),
+            ),
+            ("htlc refund id", refund.id()),
+            (
+                "htlc refund signing digest",
+                refund.signing_digest(0, &[11]).unwrap(),
+            ),
+            ("version 4 key id", key.id()),
+            (
+                "version 4 key signing digest",
+                key.signing_digest(0, &[11]).unwrap(),
+            ),
+        ]
+        .map(|(name, hash)| (name, hex_of(&hash)));
+        let expected = [
+            (
+                "htlc address",
+                "b16be2331ffadc66d4815388a19731055265a78b4b80e997acf39df8837752d5",
+            ),
+            (
+                "htlc claim id",
+                "14d3b67f8cdae29fe7414b416236aa919e4341f59fe98c925c3aab4cdaef9338",
+            ),
+            (
+                "htlc claim signing digest",
+                "4edecd6b0af886ce2a46c03ab15a3a3660991b6c7c9de8d8fdc12897c3860400",
+            ),
+            (
+                "htlc refund id",
+                "c310ff49eaed6feb8710830f8635523cfd0e3b98a9193724ae97bcece51f25fb",
+            ),
+            (
+                "htlc refund signing digest",
+                "3c1e6f91de059fde0e756288e9c839262e18930f67f3be66e1d4023920cf59e4",
+            ),
+            (
+                "version 4 key id",
+                "3d3a9d27f5695d1509949d55f8db73611658f8b316fff89f477aa53f74310688",
+            ),
+            (
+                "version 4 key signing digest",
+                "825fa8365cd6cc912562274be5728e16d03b519f38fc90c5f90228f075b389e9",
+            ),
+        ]
+        .map(|(name, hex)| (name, hex.to_owned()));
+        assert_eq!(actual, expected);
+        // A plain Ed25519 key keeps its original address in every transaction version.
+        assert_eq!(key.inputs[0].owner(), address_from_public_key(&[3; 32]));
+    }
+
+    #[test]
+    fn a_version_4_signature_covers_the_spent_branch_but_not_the_preimage() {
+        let digest = |transaction: &Transaction| transaction.signing_digest(0, &[11]).unwrap();
+        let claim = htlc_transaction(claim_witness(10));
+        let other_preimage = htlc_transaction(claim_witness(12));
+        assert_eq!(digest(&claim), digest(&other_preimage));
+        assert_ne!(claim.id(), other_preimage.id());
+        assert_ne!(digest(&claim), digest(&htlc_transaction(refund_witness())));
+
+        let mut later = htlc_transaction(refund_witness());
+        let Condition::Htlc(htlc) = &mut later.inputs[0].condition else {
+            unreachable!()
+        };
+        htlc.timeout_height += 1;
+        assert_ne!(digest(&later), digest(&htlc_transaction(refund_witness())));
+    }
+
+    #[test]
+    fn only_original_key_inputs_keep_the_original_encoding() {
+        let legacy = key_transaction(PROTOCOL_VERSION, KeyRef::ed25519([3; 32]));
+        assert!(legacy.legacy_layout());
+        let version_4 = key_transaction(TRANSACTION_VERSION, KeyRef::ed25519([3; 32]));
+        assert!(!version_4.legacy_layout());
+        assert_ne!(legacy.id(), version_4.id());
+        assert_ne!(
+            legacy.signing_digest(0, &[1]).unwrap(),
+            version_4.signing_digest(0, &[1]).unwrap()
+        );
+
+        // An older version cannot express these inputs, so it falls back to the new encoding,
+        // which never matches an original transaction, and validation refuses it.
+        let mut old_htlc = htlc_transaction(claim_witness(10));
+        old_htlc.version = PROTOCOL_VERSION;
+        let old_scheme = key_transaction(
+            PROTOCOL_VERSION,
+            KeyRef {
+                scheme: 1,
+                public_key: [3; 32],
+            },
+        );
+        for transaction in [old_htlc, old_scheme] {
+            assert!(!transaction.legacy_layout());
+            assert_eq!(
+                validate_transaction_shape(&transaction),
+                Err(ConsensusError::Invalid("invalid transaction shape"))
+            );
+        }
+    }
+
+    #[test]
+    fn conditioned_inputs_round_trip_through_json() {
+        let transaction = htlc_transaction(claim_witness(10));
+        let json = serde_json::to_value(&transaction).unwrap();
+        let input = &json["inputs"][0];
+        assert!(input.get("public_key").is_none());
+        assert_eq!(input["condition"]["htlc"]["timeout_height"], 6);
+        assert_eq!(input["witness"]["htlc_claim"]["preimage"][0], 10);
+        assert_eq!(
+            serde_json::from_value::<Transaction>(json.clone()).unwrap(),
+            transaction
+        );
+
+        let other_scheme = key_transaction(
+            TRANSACTION_VERSION,
+            KeyRef {
+                scheme: 1,
+                public_key: [3; 32],
+            },
+        );
+        let other_json = serde_json::to_value(&other_scheme).unwrap();
+        assert_eq!(other_json["inputs"][0]["condition"]["key"]["scheme"], 1);
+        assert_eq!(
+            serde_json::from_value::<Transaction>(other_json).unwrap(),
+            other_scheme
+        );
+
+        let mut both_shapes = json.clone();
+        both_shapes["inputs"][0]["public_key"] = serde_json::Value::from(vec![0u8; 32]);
+        assert!(serde_json::from_value::<Transaction>(both_shapes).is_err());
+
+        let mut short_preimage = json;
+        short_preimage["inputs"][0]["witness"]["htlc_claim"]["preimage"] =
+            serde_json::Value::from(vec![1u8; 31]);
+        assert!(serde_json::from_value::<Transaction>(short_preimage).is_err());
+    }
+
     /// Blocks are stored and relayed as JSON, so a stored block only decodes to the same bytes, and
     /// with them the same hash, while this shape stays as it is.
     #[test]
@@ -5387,8 +5856,10 @@ mod tests {
                     transaction_id: [1; 32],
                     output_index: 2,
                 },
-                public_key: [3; 32],
-                signature: vec![4; 4],
+                condition: Condition::Key(KeyRef::ed25519([3; 32])),
+                witness: Witness::Key {
+                    signature: vec![4; 4],
+                },
             }],
             outputs: vec![Output {
                 owner: [5; 32],
@@ -5458,8 +5929,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(vector["signing_digests"][index], hex(&digest));
-            assert_eq!(input.public_key, public_key);
-            verify_signature(&input.public_key, &digest, &input.signature).unwrap();
+            assert_eq!(input.legacy_key(), Some(&public_key));
+            verify_signature(&public_key, &digest, input.signature()).unwrap();
         }
     }
 

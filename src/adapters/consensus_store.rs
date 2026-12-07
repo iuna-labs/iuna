@@ -885,8 +885,8 @@ BEGIN SELECT RAISE(FAIL, 'stored chain prefix was deleted'); END;
     /// stored, a valid block would be refused after it was mined and the chain would stall.
     fn densest_blocks() -> Vec<HeartbeatBlock> {
         use crate::consensus::{
-            CandidateHeader, HeartbeatHeader, Input, Sidecar, TicketInput, TicketTransaction,
-            Transaction as LedgerTransaction,
+            CandidateHeader, Condition, HeartbeatHeader, Input, KeyRef, Sidecar, TicketInput,
+            TicketTransaction, Transaction as LedgerTransaction, Witness,
         };
 
         let outpoint = OutPoint {
@@ -899,8 +899,10 @@ BEGIN SELECT RAISE(FAIL, 'stored chain prefix was deleted'); END;
         };
         let input = Input {
             previous_output: outpoint.clone(),
-            public_key: [0xff; 32],
-            signature: vec![0xff; 64],
+            condition: Condition::Key(KeyRef::ed25519([0xff; 32])),
+            witness: Witness::Key {
+                signature: vec![0xff; 64],
+            },
         };
         let ticket_input = TicketInput {
             previous_output: outpoint,
