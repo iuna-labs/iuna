@@ -17,7 +17,7 @@ use crate::consensus::{
     address_from_public_key, inclusion_winners, merkle_root, mine_child, mine_child_until,
     mine_child_until_counted, mine_child_with_workers, tracked_ticket_capacity,
     validate_pending_candidate_with, validate_pending_ticket, validate_pending_tickets,
-    validate_pending_transaction, validate_pending_transactions,
+    validate_pending_transaction, validate_pending_transactions_at,
 };
 
 const MAX_PENDING_LEDGER_TRANSACTIONS: usize = 10_000;
@@ -800,7 +800,14 @@ impl<R: ChainRepository> Node<R> {
         if own_winners.is_empty() {
             return Ok(Vec::new());
         }
-        let transactions = self.select_ledger_transactions();
+        // Activation and refund timeouts depend on the candidate's lottery height. Selecting for
+        // the oldest winner gives one set of transactions that is valid for every draft.
+        let reference_height = own_winners
+            .iter()
+            .map(|winner| winner.heartbeat_height)
+            .min()
+            .unwrap_or(self.chain.tip().height);
+        let transactions = self.select_ledger_transactions(reference_height);
         if transactions.is_empty() {
             return Ok(Vec::new());
         }
@@ -825,14 +832,18 @@ impl<R: ChainRepository> Node<R> {
             .collect())
     }
 
-    fn select_ledger_transactions(&self) -> Vec<Transaction> {
+    fn select_ledger_transactions(&self, reference_height: u64) -> Vec<Transaction> {
         let mut candidates = self
             .pending_transactions
             .iter()
             .filter_map(|(id, transaction)| {
-                validate_pending_transaction(self.chain.tip(), transaction)
-                    .ok()
-                    .map(|fee| (fee, *id, transaction))
+                validate_pending_transactions_at(
+                    self.chain.tip(),
+                    std::slice::from_ref(transaction),
+                    reference_height,
+                )
+                .ok()
+                .map(|fee| (fee, *id, transaction))
             })
             .collect::<Vec<_>>();
         candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
@@ -855,7 +866,10 @@ impl<R: ChainRepository> Node<R> {
             },
             Transaction::canonical_size,
             Transaction::id,
-            |candidate| validate_pending_transactions(self.chain.tip(), candidate).is_ok(),
+            |candidate| {
+                validate_pending_transactions_at(self.chain.tip(), candidate, reference_height)
+                    .is_ok()
+            },
         )
     }
 

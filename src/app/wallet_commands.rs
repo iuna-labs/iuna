@@ -14,7 +14,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use crate::consensus::{
     Address, Amount, ConsensusState, Hash, Input, OutPoint, Output, PROTOCOL_VERSION, PublicKey,
     Sidecar, TicketInput, TicketTransaction, Transaction, UNITS_PER_IUNA, address_from_public_key,
-    input_values, tagged_hash, validate_pending_ticket, validate_pending_transaction,
+    input_values, next_block_transaction_version, tagged_hash, validate_pending_ticket,
+    validate_pending_transaction,
 };
 
 use super::consensus_node::{
@@ -32,9 +33,14 @@ const BROWSER_WALLET_GAP_LIMIT: u32 = 20;
 /// limit. Once every index here has been used, change reuses an address that holds nothing.
 pub const WALLET_CHANGE_ADDRESS_LIMIT: u32 = WALLET_ADDRESS_SCAN_LIMIT - BROWSER_WALLET_GAP_LIMIT;
 
-/// Canonical bytes of one signed input, the same in tickets and Ledger transactions: the outpoint
-/// (32 + 4), the public key (32) and the length-prefixed Ed25519 signature (4 + 64).
+/// Canonical bytes of one signed ticket input: the outpoint (32 + 4), the public key (32) and the
+/// length-prefixed Ed25519 signature (4 + 64). Version 3 Ledger inputs have the same size.
 const SIGNED_INPUT_BYTES: usize = 136;
+/// Canonical bytes of one signed version 4 Ledger key input: the outpoint (32 + 4), the condition
+/// tag and scheme (1 + 1), the length-prefixed public key (4 + 32), the witness tag (1) and the
+/// length-prefixed Ed25519 signature (4 + 64). Estimates use it in every version: a version 3
+/// input is smaller, so they never fall short.
+const LEDGER_INPUT_BYTES: usize = 143;
 const OUTPUT_BYTES: usize = 40;
 /// A Ledger transaction's version, input count and output count.
 const TRANSACTION_FIXED_BYTES: usize = 10;
@@ -43,13 +49,13 @@ const TICKET_FIXED_BYTES: usize = 87;
 
 /// Canonical size of a signed Ledger transaction with these many inputs and outputs.
 pub fn transaction_size(inputs: usize, outputs: usize) -> usize {
-    TRANSACTION_FIXED_BYTES + inputs * SIGNED_INPUT_BYTES + outputs * OUTPUT_BYTES
+    TRANSACTION_FIXED_BYTES + inputs * LEDGER_INPUT_BYTES + outputs * OUTPUT_BYTES
 }
 
 /// Most inputs one Ledger transaction with `outputs` outputs can spend and still be mined.
 pub fn max_transaction_inputs(outputs: usize) -> usize {
     (MAX_LEDGER_TRANSACTION_BYTES - TRANSACTION_FIXED_BYTES - outputs * OUTPUT_BYTES)
-        / SIGNED_INPUT_BYTES
+        / LEDGER_INPUT_BYTES
 }
 
 /// Most inputs a transfer spends. It allows for change, so sending exactly a `TransferLimit`
@@ -222,7 +228,7 @@ impl Wallet {
             });
         }
         let mut transaction = Transaction {
-            version: PROTOCOL_VERSION,
+            version: next_block_transaction_version(state),
             inputs: selected
                 .into_iter()
                 .map(|(previous_output, key)| {
@@ -718,7 +724,8 @@ mod tests {
 
     use super::*;
     use crate::consensus::{
-        Chain, GENESIS_MINER, INITIAL_LEDGER_SUBSIDY, minimum_ticket_budget, pinned_genesis,
+        Chain, GENESIS_MINER, INITIAL_LEDGER_SUBSIDY, TRANSACTION_VERSION, WINNER_WINDOW,
+        chain_params, minimum_ticket_budget, pinned_genesis,
     };
 
     #[derive(Clone, Default)]
@@ -853,15 +860,27 @@ mod tests {
     #[test]
     fn size_estimates_match_the_canonical_encoding() {
         let wallet = Wallet::from_seed(GENESIS_SEED);
-        let state = state_with_outputs(&wallet, &[400, 300, 200]);
+        let mut state = state_with_outputs(&wallet, &[400, 300, 200]);
+        state.height = chain_params().transaction_v4_height + WINNER_WINDOW;
         let exact = wallet
             .build_transaction(&state, &BTreeSet::new(), [45; 32], 899, 1)
             .unwrap();
+        assert_eq!(exact.version, TRANSACTION_VERSION);
         assert_eq!(exact.canonical_size(), transaction_size(3, 1));
         let with_change = wallet
             .build_transaction(&state, &BTreeSet::new(), [45; 32], 500, 1)
             .unwrap();
         assert_eq!(with_change.canonical_size(), transaction_size(2, 2));
+        // Before activation the smaller version 3 encoding stays within the estimate.
+        state.height = 0;
+        let old = wallet
+            .build_transaction(&state, &BTreeSet::new(), [45; 32], 899, 1)
+            .unwrap();
+        assert_eq!(old.version, PROTOCOL_VERSION);
+        assert_eq!(
+            old.canonical_size() + 3 * (LEDGER_INPUT_BYTES - SIGNED_INPUT_BYTES),
+            transaction_size(3, 1)
+        );
 
         let budget = minimum_test_ticket_budget();
         let state = state_with_outputs(&wallet, &[budget, budget]);
