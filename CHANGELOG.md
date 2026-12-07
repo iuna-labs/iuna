@@ -5,6 +5,28 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.37] - 2026-12-07
+
+### Added
+
+- spend conditions and the version 4 transaction encoding
+- activate version 4 transactions with HTLC spends
+- lock, claim and refund HTLCs for atomic swaps
+- sign version 4 transactions in the browser wallet after activation
+
+### Fixed
+
+- update serde_json to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+
+### Documentation
+
+- describe spend conditions, HTLCs and version 4 activation
+
+### Tests
+
+- pin v3 signing digests and transaction JSON
+- sync an HTLC claim to a peer and read it after a restart
+
 ## [0.6.36] - 2026-12-04
 
 ### Added
