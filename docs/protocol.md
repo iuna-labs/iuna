@@ -38,7 +38,8 @@ This is still experimental. The rules below describe the mainnet protocol, which
 - ticket duration `K`: `1` to `1,440` Heartbeats;
 - ticket confirmations before activation: `6` Heartbeats;
 - minimum ticket budget: `1,000,000` units (`0.01 IUNA`);
-- winner inclusion window: `3` Heartbeats.
+- winner inclusion window: `3` Heartbeats;
+- version 4 transactions valid from Ledger reference height: `46,600`.
 
 The genesis miner key is the public RFC 8032 test key. Its secret is public too, so anyone can spend the genesis output. The first miner's node does exactly that to fund the first ticket.
 
@@ -50,7 +51,8 @@ The testnet is a separate chain for trying things out. Its coins have no value a
 - genesis nonce: `32969314`;
 - genesis hash: `000000343fb8b4999c9c2385dd5d3bd146c1699162a334db77e8cce9f8be15fe`;
 - genesis timestamp: `1795996800`;
-- default P2P port: `19444` (mainnet uses `9444`).
+- default P2P port: `19444` (mainnet uses `9444`);
+- version 4 transactions valid from Ledger reference height: `100`.
 
 Because headers and signatures commit to the network ID and genesis hash, blocks and signed transactions of one network are invalid on the other.
 
@@ -62,11 +64,20 @@ All amounts are unsigned 64-bit integers in the smallest unit. Every addition an
 
 ## Addresses and Spending
 
-Every output owner is a 32-byte domain-separated commitment to an Ed25519 public key:
+Every output owner is a 32-byte domain-separated commitment to a spend condition. For an ordinary output the condition is one Ed25519 public key:
 
 `address = SHA256(length("IUNA-ADDRESS-v1") || "IUNA-ADDRESS-v1" || length(public_key) || public_key)`
 
 The output publishes only this address. A spending input supplies the 32-byte public key and an Ed25519 signature. Validation recomputes the address, requires it to equal the spent output owner, and then verifies the signature. The public key is therefore revealed only when that output is spent.
+
+Version 4 transactions name a condition and a witness per input. Every key in a condition carries a one-byte signature scheme; only `0`, Ed25519, is valid, so another scheme can later be added as a new value instead of a new encoding. There are two conditions:
+
+- **Key:** one key. With scheme `0` its address is the formula above, so every existing output stays spendable.
+- **HTLC:** a payment hash, a recipient key, a refund key and a timeout height. The recipient spends it with a 32-byte preimage whose plain SHA-256 equals the payment hash. That is the same hash Bitcoin's `OP_SHA256` computes, so one secret can lock both sides of an atomic swap. The refund key spends it once the Ledger reference height has reached the timeout.
+
+Any other condition's address is `SHA256(length("IUNA-CONDITION-v1") || "IUNA-CONDITION-v1" || length(condition) || condition)` over its canonical encoding. The witness must take a branch of its condition (key, claim or refund), and the key of that branch signs. Mining tickets spend only Ed25519 key outputs.
+
+The **Ledger reference height** of a transaction is the `lottery_height` of the candidate that carries it. The candidate signs it, and it is never above the height of the Heartbeat block that includes the sidecar, so a candidate is valid wherever it is included and a timeout never passes early. Version 4 activates at a reference height per network (see the parameters above); version 3 stays valid after activation.
 
 Wallet recovery entropy deterministically derives separate receive and change branches using `IUNA-WALLET-CHILD-v1`, a one-byte branch identifier and a big-endian child index. Receive addresses rotate after use and ordinary payments and manual tickets send change to the next unused change address. Recovery scans both branches using address-use history and a gap limit of 20, up to index `1,000`. Change therefore stays below index `980`: once all of those have been used, change goes to the lowest change address that holds nothing. Mining identity remains a separate stable key; rewards and automatic-ticket change are paid to its address commitment. Automatic tickets already publish this identity, so rotating their change would add no privacy and would consume the finite recovery window during continuous mining.
 
@@ -385,7 +396,7 @@ A synthetic output with amount zero is never created and cannot be referenced as
 
 ## Encoding and State Root
 
-Canonical encoding is big-endian and length-prefixed. Merkle trees are domain-separated and duplicate the last node on odd levels. Outputs encode a 32-byte address commitment; ordinary and ticket inputs reveal the matching public key. Inputs use Ed25519 only and sign a domain-separated SHA-256 digest of the network ID, the genesis hash, the unsigned transaction, the value of every spent output in input order, and their input index. Signed Ledger candidates use a separate domain and sign the network ID, genesis hash and unsigned candidate header with the winning ticket's mining key. The network scope stops signatures from being replayed on a fork or relaunch. The input values stop a node from misreporting a balance so that the wallet pays the difference as a fee: the signature would then be invalid. Synthetic Ledger output index `0` is the subsidy and index `1` the winner fees; the combined Heartbeat payout uses index `0`. Zero outputs are not created.
+Canonical encoding is big-endian and length-prefixed. Merkle trees are domain-separated and duplicate the last node on odd levels. Outputs encode a 32-byte address commitment; ticket inputs and version 3 transaction inputs reveal the matching public key. Inputs use Ed25519 only and sign a domain-separated SHA-256 digest of the network ID, the genesis hash, the unsigned transaction, the value of every spent output in input order, and their input index. A version 4 input encodes its condition (tag, then each key as scheme byte and length-prefixed key), a witness tag and, outside the signed part, the preimage and signature. Its signature therefore covers the full condition and the branch it spends, but not the preimage, which the condition's hash already fixes. Version 4 signs under its own domain, `IUNA-TX-SIGN-v2`. A transaction with an input that version 3 cannot express always uses the version 4 encoding, so two transactions never share an ID or a signing digest. Signed Ledger candidates use a separate domain and sign the network ID, genesis hash and unsigned candidate header with the winning ticket's mining key. The network scope stops signatures from being replayed on a fork or relaunch. The input values stop a node from misreporting a balance so that the wallet pays the difference as a fee: the signature would then be invalid. Synthetic Ledger output index `0` is the subsidy and index `1` the winner fees; the combined Heartbeat payout uses index `0`. Zero outputs are not created.
 
 The state root commits the height, minted supply, Ledger block count, UTXOs and tracked tickets. The tip hash, timestamps, chainwork, heartbeat history and Ledger parent anchor are derived chain indexes. That is why there is no hash cycle when the hash of the including Heartbeat block becomes the next Ledger parent anchor.
 
@@ -398,6 +409,7 @@ The state root commits the height, minted supply, Ledger block count, UTXOs and 
 - The Heartbeat Chain uses SHA-256 PoW and is not ASIC-resistant. ASIC hashpower gives sequencing, censorship and reorg power over both layers.
 - Fresh Heartbeat hashes are economically, not cryptographically, hard to bias. A miner can discard a found block after seeing the lottery outcome. Expenditure payouts make that more expensive but do not guarantee that publishing is rational; Ledger rewards, ticket-weight concentration, censorship value and outside bribes remain part of the PoW security model.
 - Ledger winners select and sign non-empty transaction bodies. Heartbeat miners still choose which available signed candidate to include and may censor all of them until the mandatory empty deadline fallback. The fallback guarantees progress, not transaction neutrality or throughput. While fees are near zero, including only one's own candidate costs a miner nothing and turns some Ledger blocks into empty deadline sidecars [1].
+- The same censorship can delay an HTLC claim or refund past the other side's timeout. Atomic swaps need timeout margins of hours, not blocks.
 
 ## Still to Validate
 
