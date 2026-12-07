@@ -3295,6 +3295,15 @@ mod tests {
             ("merkle root of three", merkle_root(&[a, b, c])),
             ("state root", state.state_root()),
             ("lottery output", winner.output),
+            (
+                "transaction signing digest",
+                transaction.signing_digest(0, &[46]).unwrap(),
+            ),
+            (
+                "ticket signing digest",
+                ticket.signing_digest(0, &[47]).unwrap(),
+            ),
+            ("candidate signing digest", candidate.signing_digest()),
         ]
         .map(|(name, hash)| (name, hex_of(&hash)));
         let expected = [
@@ -3353,6 +3362,18 @@ mod tests {
             (
                 "lottery output",
                 "00973b5bc489567547ce2f1b540dfd62ca413ba31cd582897dc3f53d62237264",
+            ),
+            (
+                "transaction signing digest",
+                "ef5fa9a7a2ccc7fe82fd2fcf38ea9aaee6e314ec522755c3859bc0267ba7668d",
+            ),
+            (
+                "ticket signing digest",
+                "865c431e52b5e2a70c2c66008522343646c1f880cbf769c712ecd8324234367b",
+            ),
+            (
+                "candidate signing digest",
+                "87167f907245d41805ebdff75c55baf6873cf16ac9f711ef00c2a351be39db18",
             ),
         ]
         .map(|(name, hex)| (name, hex.to_owned()));
@@ -5352,6 +5373,41 @@ mod tests {
             Err(ConsensusError::Invalid(
                 "candidate does not reference an eligible winner"
             ))
+        );
+    }
+
+    /// Blocks are stored and relayed as JSON, so a stored block only decodes to the same bytes, and
+    /// with them the same hash, while this shape stays as it is.
+    #[test]
+    fn transaction_json_keeps_its_stored_shape() {
+        let transaction = Transaction {
+            version: PROTOCOL_VERSION,
+            inputs: vec![Input {
+                previous_output: OutPoint {
+                    transaction_id: [1; 32],
+                    output_index: 2,
+                },
+                public_key: [3; 32],
+                signature: vec![4; 4],
+            }],
+            outputs: vec![Output {
+                owner: [5; 32],
+                value: 6,
+            }],
+        };
+        let json = concat!(
+            r#"{"version":3,"inputs":[{"previous_output":{"transaction_id":"#,
+            r#"[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"#,
+            r#""output_index":2},"public_key":"#,
+            r#"[3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],"#,
+            r#""signature":[4,4,4,4]}],"outputs":[{"owner":"#,
+            r#"[5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5],"#,
+            r#""value":6}]}"#,
+        );
+        assert_eq!(serde_json::to_string(&transaction).unwrap(), json);
+        assert_eq!(
+            serde_json::from_str::<Transaction>(json).unwrap(),
+            transaction
         );
     }
 
