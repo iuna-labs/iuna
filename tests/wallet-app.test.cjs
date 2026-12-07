@@ -434,29 +434,45 @@ test('browser wallet signs for the pinned production genesis', () => {
   assert.equal(bytes, documented);
 });
 
-test('browser wallet reproduces the vector verified by the Rust validator', async () => {
-  const vector = JSON.parse(source('tests/vectors/browser_wallet_transaction.json'));
-  const wallet = await core.walletFromEntropy(core.hexBytes(vector.seed_hex));
-  const transaction = await core.buildSignedTransaction({
-    wallet,
-    utxos: [
-      { transaction_id: '11'.repeat(32), output_index: 3, value: 1000, reserved: false },
-      { transaction_id: '33'.repeat(32), output_index: 0, value: 500, reserved: false },
-    ],
-    recipient: '22'.repeat(32),
-    amount: 1200,
-    fee: 10,
-  });
+test('browser wallet reproduces the vectors verified by the Rust validator', async () => {
+  for (const [file, version] of [['browser_wallet_transaction.json', 3], ['browser_wallet_transaction_v4.json', 4]]) {
+    const vector = JSON.parse(source(`tests/vectors/${file}`));
+    const wallet = await core.walletFromEntropy(core.hexBytes(vector.seed_hex));
+    const transaction = await core.buildSignedTransaction({
+      wallet,
+      utxos: [
+        { transaction_id: '11'.repeat(32), output_index: 3, value: 1000, reserved: false },
+        { transaction_id: '33'.repeat(32), output_index: 0, value: 500, reserved: false },
+      ],
+      recipient: '22'.repeat(32),
+      amount: 1200,
+      fee: 10,
+      heartbeatHeight: vector.heartbeat_height,
+    });
 
-  assert.equal(wallet.publicKeyHex, vector.public_key_hex);
-  assert.equal(wallet.privateKey.extractable, false);
-  assert.deepEqual(transaction, vector.transaction);
-  for (const [index, digest] of vector.signing_digests.entries()) {
-    assert.equal(core.bytesHex(await core.signingDigest(transaction, index, vector.input_values)), digest);
+    assert.equal(transaction.version, version);
+    assert.equal(wallet.publicKeyHex, vector.public_key_hex);
+    assert.equal(wallet.privateKey.extractable, false);
+    assert.deepEqual(transaction, vector.transaction);
+    for (const [index, digest] of vector.signing_digests.entries()) {
+      assert.equal(core.bytesHex(await core.signingDigest(transaction, index, vector.input_values)), digest);
+    }
+
+    const lied = await core.signingDigest(transaction, 0, [10, 500]);
+    assert.notEqual(core.bytesHex(lied), vector.signing_digests[0]);
   }
+});
 
-  const lied = await core.signingDigest(transaction, 0, [10, 500]);
-  assert.notEqual(core.bytesHex(lied), vector.signing_digests[0]);
+test('browser wallet switches to version 4 when the node wallet does', () => {
+  const consensus = source('src/consensus.rs');
+  assert.match(consensus, /#\[cfg\(not\(any\(test, feature = "e2e"\)\)\)\]\n    transaction_v4_height: 46_600,/);
+  assert.match(consensus, /pub const WINNER_WINDOW: u64 = 3;/);
+  assert.equal(core.TRANSACTION_V4_HEIGHT, 46_600);
+  // The next block may still include a lottery from two Heartbeats before the tip.
+  assert.equal(core.transactionVersion(core.TRANSACTION_V4_HEIGHT + 1), 3);
+  assert.equal(core.transactionVersion(core.TRANSACTION_V4_HEIGHT + 2), 4);
+  assert.equal(core.transactionVersion(null), 3);
+  assert.equal(core.transactionVersion('—'), 3);
 });
 
 test('incremental SHA-256 matches WebCrypto and resumes from a copied state', async () => {
@@ -478,7 +494,8 @@ test('transfer sizes and limits match the node wallet', () => {
   assert.match(source('src/consensus.rs'), /pub const MAX_LEDGER_SIDECAR_BYTES: usize = 512 \* 1024;/);
   assert.equal(core.MAX_LEDGER_TRANSACTION_BYTES, 512 * 1024 - 512 - 8);
   assert.match(rust, /LEDGER_TEMPLATE_OVERHEAD_BYTES - 2 \* std::mem::size_of::<u32>\(\)/);
-  assert.equal(core.transactionSize(2, 2), 362);
+  assert.match(source('src/app/wallet_commands.rs'), /const LEDGER_INPUT_BYTES: usize = 143;/);
+  assert.equal(core.transactionSize(2, 2), 376);
   assert.ok(core.transactionSize(core.MAX_TRANSFER_INPUTS, 2) <= core.MAX_LEDGER_TRANSACTION_BYTES);
   assert.ok(core.transactionSize(core.MAX_TRANSFER_INPUTS + 1, 2) > core.MAX_LEDGER_TRANSACTION_BYTES);
   assert.equal(core.minimumRelayFee(1_000), 1);
@@ -493,7 +510,7 @@ test('transfers spend the largest outputs and raise a too-low fee to the relay m
 
   const dust = Array.from({ length: 20 }, (_, index) => utxo(index + 1, 10));
   const raised = core.planTransfer({ utxos: dust, amount: 150, fee: 1 });
-  // 16 inputs plus change are 2,266 bytes, so the relay minimum is 3 units.
+  // 16 inputs plus change are 2,378 bytes, so the relay minimum is 3 units.
   assert.equal(raised.selected.length, 16);
   assert.equal(raised.fee, 3);
   assert.equal(raised.raised, true);
@@ -525,9 +542,13 @@ test('signing refuses a fee the node would not relay', async () => {
     core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 150, fee: 1 }),
     /below the relay minimum of 0.00000003 IUNA/,
   );
-  const transaction = await core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 150, fee: 3 });
+  const heartbeatHeight = core.TRANSACTION_V4_HEIGHT + 2;
+  const transaction = await core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 150, fee: 3, heartbeatHeight });
   assert.equal(transaction.inputs.length, 16);
   assert.equal(core.canonicalTransaction(transaction).length, core.transactionSize(16, 2));
+  // Version 3 inputs are 7 bytes smaller, so the estimate covers them too.
+  const old = await core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 150, fee: 3 });
+  assert.equal(core.canonicalTransaction(old).length + 16 * 7, core.transactionSize(16, 2));
 });
 
 test('browser wallet refuses a node of another network before showing its balances', async () => {

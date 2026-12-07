@@ -5,6 +5,7 @@
   "receive_0_address_hex": "c99dd25f605e0d6f26a021c2ffdcd24e09db5f7ce9c33c0a4c776cc87d8097ce",
   "change_0_address_hex": "16ce7d1a57f04698a26c7ca1effc2e7234c579340bd6db92295389eb89c8103b",
   "genesis_hash": "00000015ff94624a51c05e7bf53e0b837baf105d9cf28d0af49955f1a8b24fdb",
+  "heartbeat_height": null,
   "signing_digests": [
     "d734d53824ff797273716838640c587a8a253298be4f97b5cc6ac83eecb362bc",
     "837dae1438697010a90b18f5c0de2458eba34df7eaad1a179cfeadb4b7c59cd2"

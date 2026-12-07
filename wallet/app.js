@@ -434,7 +434,7 @@ async function refresh(silent = false) {
 async function sendPendingTransfer() {
   const transfer = pendingTransfer;
   const { recipient, amount, fee } = transfer;
-  const transaction = await buildSignedTransaction({ wallet, utxos: view.utxos, changeIndex: view.change_index, recipient, amount, fee });
+  const transaction = await buildSignedTransaction({ wallet, utxos: view.utxos, changeIndex: view.change_index, recipient, amount, fee, heartbeatHeight: view.heartbeat_height });
   const result = await submitTransaction(apiEndpoint(), transaction);
   // A second send before the next refresh must not reuse this change address.
   if (transaction.outputs.length > 1) view.change_index = nextChangeIndex(view.change_index, view.empty_change_indexes);

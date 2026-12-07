@@ -14,9 +14,11 @@ const CHANGE_ADDRESS_LIMIT = ADDRESS_SCAN_LIMIT - ADDRESS_GAP_LIMIT;
 const MAX_ADDRESS_BATCH = 64;
 const RECEIVE_BRANCH = 0;
 const CHANGE_BRANCH = 1;
-// Canonical sizes, as the node wallet counts them: a signed input is its outpoint (32 + 4), public
-// key (32) and length-prefixed signature (4 + 64); an output is an address and a u64 value.
-const SIGNED_INPUT_BYTES = 136;
+// Canonical sizes, as the node wallet counts them: a signed version 4 key input is its outpoint
+// (32 + 4), condition tag and scheme (1 + 1), length-prefixed public key (4 + 32), witness tag (1)
+// and length-prefixed signature (4 + 64); an output is an address and a u64 value. A version 3
+// input is 7 bytes smaller, so estimates never fall short.
+const LEDGER_INPUT_BYTES = 143;
 const OUTPUT_BYTES = 40;
 const TRANSACTION_FIXED_BYTES = 10;
 // The node's MAX_LEDGER_TRANSACTION_BYTES: a Ledger block minus its header reserve, the
@@ -24,8 +26,18 @@ const TRANSACTION_FIXED_BYTES = 10;
 export const MAX_LEDGER_TRANSACTION_BYTES = 512 * 1024 - 512 - 8;
 // Like the node wallet, allow for change, so sending exactly the maximum selects the same inputs.
 export const MAX_TRANSFER_INPUTS = Math.floor(
-  (MAX_LEDGER_TRANSACTION_BYTES - TRANSACTION_FIXED_BYTES - 2 * OUTPUT_BYTES) / SIGNED_INPUT_BYTES,
+  (MAX_LEDGER_TRANSACTION_BYTES - TRANSACTION_FIXED_BYTES - 2 * OUTPUT_BYTES) / LEDGER_INPUT_BYTES,
 );
+// Mainnet's `transaction_v4_height` and the winner inclusion window. Like the node wallet, this
+// wallet signs version 4 once every candidate of the next block accepts it.
+export const TRANSACTION_V4_HEIGHT = 46_600;
+const WINNER_WINDOW = 3;
+
+// The transaction version to sign when the tip is at `heartbeatHeight`.
+export function transactionVersion(heartbeatHeight) {
+  const height = Number(heartbeatHeight);
+  return Number.isSafeInteger(height) && height - (WINNER_WINDOW - 1) >= TRANSACTION_V4_HEIGHT ? 4 : 3;
+}
 
 export function normalizeSeed(value) {
   return String(value).trim().toLowerCase().replace(/\s+/g, " ");
@@ -327,7 +339,7 @@ export function sentStatus(item, view) {
 }
 
 export function transactionSize(inputs, outputs) {
-  return TRANSACTION_FIXED_BYTES + inputs * SIGNED_INPUT_BYTES + outputs * OUTPUT_BYTES;
+  return TRANSACTION_FIXED_BYTES + inputs * LEDGER_INPUT_BYTES + outputs * OUTPUT_BYTES;
 }
 
 // Node relay policy: one unit per started 1,000 canonical bytes.
@@ -389,7 +401,7 @@ export function maximumTransfer(utxos, fee) {
   return { amount: value - paid, fee: paid, inputs: selected.length, limited: selected.length < available.length };
 }
 
-export async function buildSignedTransaction({ wallet, utxos, recipient, amount, fee, changeIndex = 0 }) {
+export async function buildSignedTransaction({ wallet, utxos, recipient, amount, fee, changeIndex = 0, heartbeatHeight = null }) {
   const recipientAddress = hexBytes(recipient);
   if (recipientAddress.length !== 32) throw new Error("Recipient must be a 64-character address");
   const plan = planTransfer({ utxos, amount, fee });
@@ -397,8 +409,9 @@ export async function buildSignedTransaction({ wallet, utxos, recipient, amount,
   if (plan.raised) throw new Error(`The fee is below the relay minimum of ${formatIuna(plan.fee)} IUNA for this transaction`);
   const { selected, total } = plan;
   const required = BigInt(amount) + BigInt(fee);
+  // A version 4 key input keeps the JSON shape of version 3; only its canonical encoding differs.
   const transaction = {
-    version: 3,
+    version: transactionVersion(heartbeatHeight),
     inputs: selected.map((utxo) => ({
       previous_output: {
         transaction_id: [...hexBytes(utxo.transaction_id)],
@@ -432,16 +445,21 @@ export async function signingDigest(transaction, inputIndex, inputValues) {
 // but the index is shared, so it is hashed once and each digest only finishes from that state:
 // hashing the whole transaction per input made signing quadratic in its number of inputs.
 export function signingDigests(transaction, inputValues) {
-  const domain = encoder.encode("IUNA-TX-SIGN-v1");
+  const domain = encoder.encode(transaction.version >= 4 ? "IUNA-TX-SIGN-v2" : "IUNA-TX-SIGN-v1");
   const shared = concat(sized(encoder.encode(NETWORK_ID)), GENESIS_HASH, canonicalTransaction(transaction, false), ...inputValues.map(u64));
   const prefix = new Sha256().update(concat(u64(domain.length), domain, u64(shared.length + 4), shared));
   return (inputIndex) => prefix.clone().update(u32(inputIndex)).digest();
 }
 
+// This wallet only signs Ed25519 key inputs. Version 4 encodes one as a key condition (tag 0,
+// scheme 0, length-prefixed key) and a key witness (tag 0, then the length-prefixed signature).
 export function canonicalTransaction(transaction, includeSignatures = true) {
+  const version4 = transaction.version >= 4;
   const chunks = [u16(transaction.version), u32(transaction.inputs.length)];
   for (const input of transaction.inputs) {
-    chunks.push(new Uint8Array(input.previous_output.transaction_id), u32(input.previous_output.output_index), new Uint8Array(input.public_key));
+    chunks.push(new Uint8Array(input.previous_output.transaction_id), u32(input.previous_output.output_index));
+    const publicKey = new Uint8Array(input.public_key);
+    chunks.push(version4 ? concat(Uint8Array.of(0, 0), sized(publicKey), Uint8Array.of(0)) : publicKey);
     if (includeSignatures) chunks.push(sized(new Uint8Array(input.signature)));
   }
   chunks.push(u32(transaction.outputs.length));
