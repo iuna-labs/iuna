@@ -28,6 +28,11 @@ pub enum HtlcStatus {
         owner: Address,
         value: u64,
     },
+    /// Created by a transaction that still waits in this node's mempool.
+    LockPending {
+        owner: Address,
+        value: u64,
+    },
     /// Spent by a transaction that waits in this node's mempool.
     Pending {
         transaction_id: Hash,
@@ -590,6 +595,16 @@ impl<R: ChainRepository> Node<R> {
         }
         if let Some(output) = self.chain.tip().utxos.get(point) {
             return HtlcStatus::Unspent {
+                owner: output.owner,
+                value: output.value,
+            };
+        }
+        let pending_output = self
+            .pending_transactions
+            .get(&point.transaction_id)
+            .and_then(|transaction| transaction.outputs.get(point.output_index as usize));
+        if let Some(output) = pending_output {
+            return HtlcStatus::LockPending {
                 owner: output.owner,
                 value: output.value,
             };

@@ -258,7 +258,9 @@ pub struct HtlcSpendRequest {
 #[derive(Debug, Deserialize)]
 pub struct HtlcStatusQuery {
     /// The Heartbeat height at which the HTLC was locked; spends are searched from there on, at
-    /// most [`MAX_HTLC_STATUS_SEARCH`] Heartbeats back.
+    /// most [`MAX_HTLC_STATUS_SEARCH`] Heartbeats back. Left out, the search covers that whole
+    /// window: correct for any lock, only slower.
+    #[serde(default)]
     pub from_height: u64,
 }
 
@@ -271,6 +273,10 @@ const MAX_HTLC_STATUS_SEARCH: u64 = 2 * MAX_HTLC_TIMEOUT_HEARTBEATS;
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum HtlcStatusView {
     Unspent {
+        owner: String,
+        value: u64,
+    },
+    LockPending {
         owner: String,
         value: u64,
     },
@@ -300,6 +306,10 @@ impl HtlcStatusView {
     fn from_status(status: HtlcStatus) -> Self {
         match status {
             HtlcStatus::Unspent { owner, value } => Self::Unspent {
+                owner: hex(&owner),
+                value,
+            },
+            HtlcStatus::LockPending { owner, value } => Self::LockPending {
                 owner: hex(&owner),
                 value,
             },
@@ -5492,10 +5502,20 @@ mod tests {
             transaction_id: decode_hex_32(&lock_id, "id").unwrap(),
             output_index: 0,
         };
-        assert_eq!(
-            status_of(&lock_id, locked_at).await.1["status"],
-            "not_found"
-        );
+        // While the lock waits in the mempool, the status already shows the output it creates.
+        let (_, lock_pending) = status_of(&lock_id, locked_at).await;
+        assert_eq!(lock_pending["status"], "lock_pending");
+        assert_eq!(lock_pending["value"], 1_000_000);
+        assert_eq!(lock_pending["owner"], locked["address"]);
+        let (status, missing) = call(
+            &state,
+            Request::get(format!("/api/htlc/{}/0", hex(&[9; 32])))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(missing["status"], "not_found");
         mine_until(&state, &wallet, |node| {
             node.chain().tip().utxos.contains_key(&point)
         })
