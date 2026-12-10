@@ -161,10 +161,11 @@ struct UsedAddressIndex {
     mempool_addresses: HashSet<Address>,
 }
 
-/// Every address a block shows as used: its miner, its tickets' keys and change, and the outputs
-/// of its Ledger transactions.
+/// Every address a block shows as used: its miner, the addresses its reward split pays, its
+/// tickets' keys and change, and the outputs of its Ledger transactions.
 fn insert_block_addresses(addresses: &mut HashSet<Address>, block: &HeartbeatBlock) {
     addresses.insert(address_from_public_key(&block.header.miner_public_key));
+    addresses.extend(block.header.reward_split.iter().map(|share| share.address));
     for ticket in &block.tickets {
         addresses.insert(address_from_public_key(&ticket.mining_public_key));
         addresses.extend(ticket.change.iter().map(|output| output.owner));

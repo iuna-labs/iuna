@@ -722,12 +722,15 @@ test('the pool screen saves its fee in basis points and reports what the node do
   await app.savePool(true);
   assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ path: '/api/pool', body: { enabled: true, port: 3333, mode: 'solo', fee_basis_points: 125 } }]);
   assert.equal(app.poolFeeLabel(), '1.25%');
-  for (const fee of ['-1', '100.01', '0.001', 'x']) {
+  app.applyPool(view({ enabled: false, fee_basis_points: 125 }));
+  for (const fee of ['-1', '100.01', '0.001', 'x', '', '  ']) {
     app.poolForm.feePercent = fee;
+    app.poolForm.enabled = true;
     await app.savePool(true);
+    assert.equal(app.poolForm.enabled, false, `the switch goes back after refusing ${JSON.stringify(fee)}`);
   }
   assert.equal(posted.length, 1, 'invalid fees are not sent');
-  assert.equal(messages.filter((message) => message.kind === 'error').length, 4);
+  assert.equal(messages.filter((message) => message.kind === 'error').length, 6);
 
   app.status = { heartbeat_height: 98 };
   app.applyPool(view());

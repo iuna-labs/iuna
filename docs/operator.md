@@ -391,7 +391,7 @@ The pool rolls BIP320's version bits, gives each connection 4 bytes of
 extranonce 1 with 4 bytes of extranonce 2, refreshes work on every new tip and
 every 30 seconds, and aims each connection at one share per 10 seconds without
 ever setting a share difficulty above the network's. A share must keep the job's
-`ntime`. It serves at most `64` connections and templates for `16` payout
+`ntime`. It serves at most `64` connections, `32` from one IP address, and templates for `16` payout
 addresses. A connection that does not authorize within a minute, is silent for
 15 minutes, or sends `100` rejected shares in a row is closed. Open the port to
 the local network only, unless remote miners should use it.

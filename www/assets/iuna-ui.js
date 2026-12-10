@@ -1002,15 +1002,22 @@ window.iunaApp = function iunaApp() {
 
     // Saves the form; `enabled` comes from the switch, which saves at once.
     async savePool(enabled = this.poolForm.enabled) {
+      // A refused save leaves the switch where the pool actually is.
+      const refuse = (message) => {
+        this.poolForm.enabled = this.pool?.enabled === true;
+        this.notify(message, "error");
+      };
       const port = Number(this.poolForm.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        this.notify("Pool port must be between 1 and 65535", "error");
+        refuse("Pool port must be between 1 and 65535");
         return;
       }
-      const fee = Number(String(this.poolForm.feePercent).trim().replace(",", "."));
+      // Number("") is 0, so an emptied field would otherwise save a 0% fee.
+      const feeText = String(this.poolForm.feePercent ?? "").trim().replace(",", ".");
+      const fee = Number(feeText);
       const basisPoints = Math.round(fee * 100);
-      if (!Number.isFinite(fee) || basisPoints < 0 || basisPoints > 10_000 || Math.abs(fee * 100 - basisPoints) > 1e-6) {
-        this.notify("Pool fee must be between 0% and 100%, in steps of 0.01%", "error");
+      if (!feeText || !Number.isFinite(fee) || basisPoints < 0 || basisPoints > 10_000 || Math.abs(fee * 100 - basisPoints) > 1e-6) {
+        refuse("Pool fee must be between 0% and 100%, in steps of 0.01%");
         return;
       }
       this.poolForm.busy = true;

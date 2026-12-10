@@ -53,11 +53,11 @@ use crate::{
         Address, Chain, Condition, ConsensusError, ConsensusState, GENESIS_MINER, GENESIS_REWARD,
         HEARTBEAT_TARGET_INTERVAL_SECS, Hash, HeartbeatBlock, HtlcCondition, KeyRef,
         LEDGER_TARGET_INTERVAL_HEARTBEATS, MAX_TARGET, MAX_TICKET_DURATION, OutPoint,
-        PayoutBreakdown, PublicKey, RewardShare, TicketTransaction, Transaction, Witness,
-        address_from_public_key, block_payouts, chain_params, heartbeat_payout_id,
-        heartbeat_payout_outputs, ledger_settlement_id, minimum_ticket_budget, sidecar_winner,
-        split_transaction_fees, subsidy, tagged_hash, ticket_fee, ticket_input_state,
-        ticket_lifecycle_length,
+        PayoutBreakdown, PublicKey, REWARD_SHARE_DENOMINATOR, RewardShare, TicketTransaction,
+        Transaction, Witness, address_from_public_key, block_payouts, chain_params,
+        heartbeat_payout_id, heartbeat_payout_outputs, ledger_settlement_id, minimum_ticket_budget,
+        sidecar_winner, split_transaction_fees, subsidy, tagged_hash, ticket_fee,
+        ticket_input_state, ticket_lifecycle_length,
     },
 };
 
@@ -1374,6 +1374,7 @@ async fn public_wallet_activity(
     let (rewards, projected_inputs) = projected_wallet_page(
         state.ui_store.clone(),
         hex(&public_key),
+        owners.clone(),
         request.before_height,
     )
     .await?;
@@ -1498,6 +1499,7 @@ type ProjectedInputValues = BTreeMap<String, BTreeMap<OutPoint, u64>>;
 async fn projected_wallet_page(
     store: ConsensusUiStore,
     rewards_owner: String,
+    owners: BTreeSet<Address>,
     before_height: Option<u64>,
 ) -> std::result::Result<
     (BTreeMap<String, WalletRewards>, ProjectedInputValues),
@@ -1512,6 +1514,8 @@ async fn projected_wallet_page(
             WALLET_ACTIVITY_PAGE_HEARTBEATS,
         )?;
         let details = store.block_details_before(before_height, WALLET_ACTIVITY_PAGE_HEARTBEATS)?;
+        let mut rewards = rewards;
+        add_split_rewards(&mut rewards, &details, &owners);
         anyhow::Ok((rewards, projected_input_values(&details)))
     })
     .await
@@ -1527,6 +1531,40 @@ async fn projected_wallet_page(
             "wallet history is temporarily unavailable",
         ))
     })
+}
+
+/// Adds what reward splits paid `owners` to the Heartbeat rewards of their blocks, as a pool pays
+/// its miners. The projection keys rewards by miner key, which only gets what a split leaves.
+fn add_split_rewards(
+    rewards: &mut BTreeMap<String, WalletRewards>,
+    details: &[String],
+    owners: &BTreeSet<Address>,
+) {
+    for detail in details
+        .iter()
+        .filter_map(|detail| serde_json::from_str::<BlockDetailView>(detail).ok())
+    {
+        let total = detail.rewards.heartbeat.total;
+        let paid = detail
+            .reward_split
+            .iter()
+            .filter(|share| {
+                decode_hex_32(&share.address, "address")
+                    .is_ok_and(|address| owners.contains(&address))
+            })
+            .map(|share| {
+                u64::try_from(
+                    u128::from(total) * u128::from(share.basis_points)
+                        / u128::from(REWARD_SHARE_DENOMINATOR),
+                )
+                .unwrap_or(0)
+            })
+            .fold(0_u64, u64::saturating_add);
+        if paid > 0 {
+            let reward = rewards.entry(detail.block_hash).or_default();
+            reward.heartbeat = reward.heartbeat.saturating_add(paid);
+        }
+    }
 }
 
 fn projected_input_values(details: &[String]) -> ProjectedInputValues {
@@ -1715,6 +1753,7 @@ async fn wallet_activity(
     let (rewards, projected_inputs) = projected_wallet_page(
         state.ui_store.clone(),
         hex(&public_key),
+        owners.clone(),
         query.before_height,
     )
     .await?;
@@ -4224,6 +4263,65 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(state.heartbeat_mining_workers.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn reward_splits_paying_the_wallet_count_as_its_heartbeat_rewards() {
+        let detail = |hash: &str, total: u64, split: serde_json::Value| {
+            serde_json::json!({
+                "block_hash": hash,
+                "height": 7,
+                "rewards": {
+                    "heartbeat": {
+                        "total": total,
+                        "ledger_transaction_fees": 0,
+                        "ticket_inclusion_fees": total,
+                        "expenditure": 0
+                    },
+                    "ledger": null
+                },
+                "tickets": [],
+                "ledger": null,
+                "reward_split": split,
+            })
+            .to_string()
+        };
+        let mine = [0x11; 32];
+        let details = [
+            detail(
+                "aa",
+                1_000,
+                serde_json::json!([
+                    { "address": hex(&mine), "basis_points": 9_750 },
+                    { "address": hex(&[0x22; 32]), "basis_points": 100 },
+                ]),
+            ),
+            detail("bb", 1_000, serde_json::json!([])),
+            detail(
+                "cc",
+                1_000,
+                serde_json::json!([{ "address": hex(&[0x22; 32]), "basis_points": 10_000 }]),
+            ),
+        ];
+        // The wallet's miner key also kept the rest of block aa.
+        let mut rewards = BTreeMap::from([(
+            "aa".to_owned(),
+            WalletRewards {
+                heartbeat: 15,
+                ledger: 0,
+            },
+        )]);
+        add_split_rewards(&mut rewards, &details, &BTreeSet::from([mine]));
+        assert_eq!(
+            rewards,
+            BTreeMap::from([(
+                "aa".to_owned(),
+                WalletRewards {
+                    heartbeat: 15 + 975,
+                    ledger: 0,
+                },
+            )])
+        );
     }
 
     #[tokio::test]

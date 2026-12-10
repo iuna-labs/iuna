@@ -6,11 +6,11 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
         Arc, Mutex as StdMutex, RwLock,
-        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -30,6 +30,7 @@ use crate::{
         consensus_local_state::{self, PoolPreference},
         consensus_network::{ConsensusRelay, SharedConsensusNode},
     },
+    app::consensus_node::PreparedHeartbeat,
     app::pool_policy::{PoolMode, parse_worker},
     consensus::{Address, Hash, HeartbeatBlock, PublicKey, chain_params},
 };
@@ -58,6 +59,10 @@ const HASHRATE_WINDOW: Duration = Duration::from_secs(600);
 const TEMPLATE_REFRESH: Duration = Duration::from_secs(30);
 const TIP_POLL: Duration = Duration::from_millis(250);
 pub const MAX_POOL_CONNECTIONS: usize = 64;
+/// Miners behind one NAT share an address, so this stays generous.
+const MAX_CONNECTIONS_PER_IP: usize = 32;
+/// Shares kept for the hashrate estimate per connection, however fast they come.
+const MAX_HASHRATE_SAMPLES: usize = 4_096;
 /// Each payout key costs a template per refresh, so a flood of addresses cannot cost more.
 const MAX_TEMPLATE_KEYS: usize = 16;
 const MAX_LINE_BYTES: usize = 16 * 1024;
@@ -117,10 +122,12 @@ struct MinerStats {
 
 impl MinerStats {
     fn hashrate(&self, now: Instant) -> f64 {
-        let span = now
-            .duration_since(self.connected)
-            .min(HASHRATE_WINDOW)
-            .as_secs_f64();
+        // A full sample buffer covers less than the window: measure from its oldest share.
+        let start = match self.window.front() {
+            Some((oldest, _)) if self.window.len() >= MAX_HASHRATE_SAMPLES => *oldest,
+            _ => self.connected,
+        };
+        let span = now.duration_since(start).min(HASHRATE_WINDOW).as_secs_f64();
         if span < 1.0 {
             return 0.0;
         }
@@ -376,7 +383,7 @@ pub async fn run_pool(
         ));
         let mut tasks = JoinSet::new();
         tasks.spawn(Arc::clone(&board).refresh_forever());
-        let connections = Arc::new(AtomicUsize::new(0));
+        let connections = Arc::new(ConnectionSlots::default());
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
@@ -385,7 +392,7 @@ pub async fn run_pool(
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         continue;
                     };
-                    if connections.load(Ordering::Relaxed) >= MAX_POOL_CONNECTIONS {
+                    if !connections.acquire(remote.ip()) {
                         continue;
                     }
                     let _ = stream.set_nodelay(true);
@@ -461,25 +468,40 @@ struct WorkUpdate {
 }
 
 /// The current work per payout key, rebuilt when the tip changes and every
-/// [`TEMPLATE_REFRESH`].
+/// [`TEMPLATE_REFRESH`] while miners are connected.
 struct WorkBoard {
     handle: PoolHandle,
     node: SharedConsensusNode,
     payout_key: PayoutKey,
     state: tokio::sync::Mutex<BoardState>,
     updates: watch::Sender<WorkUpdate>,
+    /// Asks for work at once, when a miner needs some and none is prepared.
+    wake: tokio::sync::Notify,
     next_extranonce: AtomicU32,
     next_session: AtomicU64,
 }
 
+/// The node's next block, prepared once under the node lock. Templates for each payout key are
+/// built from it without that lock, so a miner with a new address never holds the node up.
+struct PreparedWork {
+    work: PreparedHeartbeat,
+    timestamp: u64,
+    miner_public_key: PublicKey,
+}
+
 #[derive(Default)]
 struct BoardState {
+    /// The parent of the prepared work, or the node's tip when there is none.
     tip: Option<Hash>,
     built_at: Option<Instant>,
+    prepared: Option<Arc<PreparedWork>>,
     jobs: HashMap<Address, Arc<Job>>,
     /// Connections per payout key; a key without any is dropped at the next rebuild.
     subscribers: HashMap<Address, usize>,
 }
+
+/// After a failed preparation, a miner's request for work retries no sooner than this.
+const PREPARE_RETRY: Duration = Duration::from_secs(1);
 
 impl WorkBoard {
     fn new(handle: PoolHandle, node: SharedConsensusNode, payout_key: PayoutKey) -> Self {
@@ -491,6 +513,7 @@ impl WorkBoard {
             payout_key,
             state: tokio::sync::Mutex::default(),
             updates: watch::channel(WorkUpdate::default()).0,
+            wake: tokio::sync::Notify::new(),
             next_extranonce: AtomicU32::new(u32::from_le_bytes(seed)),
             next_session: AtomicU64::new(1),
         }
@@ -498,104 +521,130 @@ impl WorkBoard {
 
     async fn refresh_forever(self: Arc<Self>) {
         loop {
-            tokio::time::sleep(TIP_POLL).await;
+            let woken = tokio::select! {
+                () = tokio::time::sleep(TIP_POLL) => false,
+                () = self.wake.notified() => true,
+            };
             let tip = self.node.lock().await.status().tip;
             let mut state = self.state.lock().await;
-            let clean = state.tip != Some(tip);
-            let due = state
-                .built_at
-                .is_none_or(|built| built.elapsed() >= TEMPLATE_REFRESH);
-            if !clean && !due {
+            state.subscribers.retain(|_, count| *count > 0);
+            if state.subscribers.is_empty() {
+                // Nobody mines, so nothing is prepared: that would copy the state for nothing.
+                state.prepared = None;
+                state.jobs.clear();
+                state.built_at = None;
                 continue;
             }
-            let keys = state
-                .subscribers
-                .iter()
-                .filter(|(_, count)| **count > 0)
-                .map(|(key, _)| *key)
-                .collect::<Vec<_>>();
-            state.subscribers.retain(|_, count| *count > 0);
-            let jobs = self.build(&keys).await;
-            state.tip = Some(tip);
+            let elapsed = state.built_at.map(|built| built.elapsed());
+            let due = state.tip != Some(tip)
+                || elapsed.is_none_or(|elapsed| elapsed >= TEMPLATE_REFRESH)
+                || (woken
+                    && state.prepared.is_none()
+                    && elapsed.is_none_or(|elapsed| elapsed >= PREPARE_RETRY));
+            if !due {
+                continue;
+            }
             state.built_at = Some(Instant::now());
-            state.jobs = jobs;
-            drop(state);
-            self.updates.send_modify(|update| {
-                update.generation += 1;
-                update.clean = clean;
-            });
+            let previous = state.tip;
+            match self.prepare().await {
+                Ok(prepared) => {
+                    let keys = state.subscribers.keys().copied().collect::<Vec<_>>();
+                    let prepared = Arc::new(prepared);
+                    state.tip = Some(prepared.work.parent().tip);
+                    state.jobs = keys
+                        .into_iter()
+                        .filter_map(|key| Some((key, self.build(&prepared, key)?)))
+                        .collect();
+                    state.prepared = Some(prepared);
+                    let clean = state.tip != previous;
+                    drop(state);
+                    self.updates.send_modify(|update| {
+                        update.generation += 1;
+                        update.clean = clean;
+                    });
+                }
+                Err(error) => {
+                    state.tip = Some(tip);
+                    state.prepared = None;
+                    state.jobs.clear();
+                    self.handle
+                        .update_status(|status| status.work_error = Some(format!("{error:#}")));
+                }
+            }
         }
     }
 
-    /// Templates for `keys` on the node's current tip. Keys whose template fails are left out;
-    /// the error is shown to the operator.
-    async fn build(&self, keys: &[Address]) -> HashMap<Address, Arc<Job>> {
-        let preference = self.handle.preference();
-        let result = self.try_build(keys, preference).await;
-        let (jobs, error) = match result {
-            Ok(jobs) => (jobs, None),
-            Err(error) => (HashMap::new(), Some(format!("{error:#}"))),
-        };
-        if let Some(job) = jobs.values().next() {
-            *self
-                .handle
-                .shared
-                .network_difficulty
-                .lock()
-                .expect("pool difficulty lock poisoned") = Some(job.network_difficulty);
-        }
-        self.handle
-            .update_status(|status| status.work_error = error);
-        jobs
-    }
-
-    async fn try_build(
-        &self,
-        keys: &[Address],
-        preference: PoolPreference,
-    ) -> Result<HashMap<Address, Arc<Job>>> {
+    /// The node's next block, if Stratum may mine it.
+    async fn prepare(&self) -> Result<PreparedWork> {
         let miner_public_key = (self.payout_key)()
             .context("create the node wallet first: the pool's share is paid to it")?;
-        let node = self.node.lock().await;
-        let prepared = node.prepare_next().context("preparing pool work")?;
-        let height = prepared.parent().height + 1;
+        let work = self
+            .node
+            .lock()
+            .await
+            .prepare_next()
+            .context("preparing pool work")?;
+        let height = work.parent().height + 1;
         if height < chain_params().stratum_pow_height {
             anyhow::bail!(
                 "Stratum mining starts at Heartbeat {}; the next is {height}",
                 chain_params().stratum_pow_height
             );
         }
-        let timestamp = prepared.timestamp(unix_time_secs())?;
-        let mut jobs = HashMap::new();
-        for key in keys {
-            let split = preference
-                .mode
-                .reward_split(*key, preference.fee_basis_points);
-            let block = prepared.template(timestamp, miner_public_key, split)?;
-            jobs.insert(*key, Arc::new(Job::new(block)));
-        }
-        Ok(jobs)
+        let timestamp = work.timestamp(unix_time_secs())?;
+        Ok(PreparedWork {
+            work,
+            timestamp,
+            miner_public_key,
+        })
     }
 
-    /// The current job of `key`, built now for a key that has none yet.
+    /// The template of one payout key, paying it as the pool mode and fee say now.
+    fn build(&self, prepared: &PreparedWork, key: Address) -> Option<Arc<Job>> {
+        let preference = self.handle.preference();
+        let split = preference
+            .mode
+            .reward_split(key, preference.fee_basis_points);
+        match prepared
+            .work
+            .template(prepared.timestamp, prepared.miner_public_key, split)
+        {
+            Ok(block) => {
+                let job = Job::new(block);
+                *self
+                    .handle
+                    .shared
+                    .network_difficulty
+                    .lock()
+                    .expect("pool difficulty lock poisoned") = Some(job.network_difficulty);
+                self.handle.update_status(|status| status.work_error = None);
+                Some(Arc::new(job))
+            }
+            Err(error) => {
+                self.handle
+                    .update_status(|status| status.work_error = Some(format!("{error:#}")));
+                None
+            }
+        }
+    }
+
+    /// The current job of `key`, built now from the prepared work for a key that has none yet.
+    /// Without prepared work it asks for some; the update that follows brings the job.
     async fn job(&self, key: Address) -> Option<Arc<Job>> {
         let mut state = self.state.lock().await;
         if let Some(job) = state.jobs.get(&key) {
             return Some(Arc::clone(job));
         }
-        // Built on the tip the board last saw, so its jobs stay valid together.
-        let built = self.build(&[key]).await;
-        let job = built.get(&key).cloned()?;
-        match state.tip {
-            Some(tip) if tip != job.parent() => return None,
-            Some(_) => {}
-            // Before the first refresh this job sets the tip; the refresh then rebuilds on it.
-            None => state.tip = Some(job.parent()),
-        }
+        let Some(prepared) = state.prepared.clone() else {
+            self.wake.notify_one();
+            return None;
+        };
+        let job = self.build(&prepared, key)?;
         state.jobs.insert(key, Arc::clone(&job));
         Some(job)
     }
 
+    /// Counts a connection for `key`; refused when that would serve too many keys.
     async fn subscribe(&self, key: Address) -> bool {
         let mut state = self.state.lock().await;
         let active = state
@@ -634,13 +683,17 @@ struct Session {
     board: Arc<WorkBoard>,
     relay: Option<ConsensusRelay>,
     remote: SocketAddr,
-    connections: Arc<AtomicUsize>,
+    connections: Arc<ConnectionSlots>,
     id: u64,
     extranonce1: u32,
     version_mask: u32,
     subscribed: bool,
     worker: Option<(Address, String)>,
+    /// The template key this connection is counted under on the board.
+    key: Option<Address>,
     difficulty: f64,
+    /// The network difficulty of the last job sent; vardiff never aims above it.
+    network_difficulty: f64,
     /// The difficulty the miner was last told, so it is resent only when it changes.
     announced: Option<f64>,
     jobs: VecDeque<(String, SentJob)>,
@@ -657,9 +710,8 @@ impl Session {
         board: Arc<WorkBoard>,
         relay: Option<ConsensusRelay>,
         remote: SocketAddr,
-        connections: Arc<AtomicUsize>,
+        connections: Arc<ConnectionSlots>,
     ) -> Self {
-        connections.fetch_add(1, Ordering::Relaxed);
         let id = board.next_session.fetch_add(1, Ordering::Relaxed);
         let extranonce1 = board.next_extranonce.fetch_add(1, Ordering::Relaxed);
         Self {
@@ -673,7 +725,9 @@ impl Session {
             version_mask: 0,
             subscribed: false,
             worker: None,
+            key: None,
             difficulty: DEFAULT_DIFFICULTY,
+            network_difficulty: f64::INFINITY,
             announced: None,
             jobs: VecDeque::new(),
             next_job: 0,
@@ -739,6 +793,7 @@ impl Session {
                     if !read? {
                         return Ok(());
                     }
+                    let line = std::mem::take(&mut line);
                     last_message = Instant::now();
                     let text = std::str::from_utf8(&line).context("Stratum line is not UTF-8")?;
                     if text.trim().is_empty() {
@@ -887,16 +942,17 @@ impl Session {
             )];
         };
         let key = self.handle.preference().mode.template_key(address);
-        if self.worker.is_none() && !self.board.subscribe(key).await {
-            return vec![error_reply(id, 24, "The pool serves too many addresses")];
-        }
-        if let Some((previous, _)) = self.worker.replace((address, worker.clone())) {
-            let previous = self.handle.preference().mode.template_key(previous);
-            if previous != key {
+        if self.key != Some(key) {
+            // A second authorize may name another address; the old one is released only once
+            // the new one is counted, so a refusal leaves the connection as it was.
+            if !self.board.subscribe(key).await {
+                return vec![error_reply(id, 24, "The pool serves too many addresses")];
+            }
+            if let Some(previous) = self.key.replace(key) {
                 self.board.unsubscribe(previous).await;
-                self.board.subscribe(key).await;
             }
         }
+        self.worker = Some((address, worker.clone()));
         self.handle.update_miner(self.id, |miner| {
             miner.worker = worker;
             miner.address = Some(address);
@@ -908,10 +964,9 @@ impl Session {
 
     /// A difficulty when it changed, then the current job under a new ID.
     async fn new_work(&mut self, clean: bool) -> Vec<Value> {
-        let Some((address, _)) = self.worker else {
+        let Some(key) = self.key else {
             return Vec::new();
         };
-        let key = self.handle.preference().mode.template_key(address);
         let Some(job) = self.board.job(key).await else {
             return Vec::new();
         };
@@ -927,6 +982,7 @@ impl Session {
         // A share above the network difficulty would hide blocks the miner found. Below
         // [`MIN_DIFFICULTY`] that is the network's: firmware that refuses it keeps its previous
         // difficulty, and every share it then sends is a block anyway.
+        self.network_difficulty = job.network_difficulty;
         let difficulty = self
             .difficulty
             .max(MIN_DIFFICULTY)
@@ -993,7 +1049,11 @@ impl Session {
             return Err(Rejection::Stale);
         };
         let job = Arc::clone(&sent.job);
-        let required = sent.difficulty;
+        // Some firmware applies a lower difficulty to work it already has, so a share counts
+        // when it meets the lower of the job's and the current one.
+        let required = self
+            .announced
+            .map_or(sent.difficulty, |announced| sent.difficulty.min(announced));
         if self.board.current_tip().await != Some(job.parent()) {
             self.count(|miner| miner.stale += 1);
             return Err(Rejection::Stale);
@@ -1035,10 +1095,11 @@ impl Session {
             miner.best_share = miner.best_share.max(share_difficulty);
             miner.last_share_at = Some(unix_time_secs());
             miner.window.push_back((now, required));
-            while miner
-                .window
-                .front()
-                .is_some_and(|(at, _)| now.duration_since(*at) > HASHRATE_WINDOW)
+            while miner.window.len() > MAX_HASHRATE_SAMPLES
+                || miner
+                    .window
+                    .front()
+                    .is_some_and(|(at, _)| now.duration_since(*at) > HASHRATE_WINDOW)
             {
                 miner.window.pop_front();
             }
@@ -1083,22 +1144,24 @@ impl Session {
         });
     }
 
-    /// Aims the difficulty at one share per [`TARGET_SHARE_SECS`], at most fourfold at a time.
+    /// Re-aims the difficulty once a window is complete. Returns whether it changed.
     fn retarget(&mut self) -> bool {
         self.window_shares += 1;
         let elapsed = self.window_started.elapsed().as_secs_f64();
         if elapsed < RETARGET_SECS && self.window_shares < 30 {
             return false;
         }
-        let observed = elapsed / f64::from(self.window_shares);
-        let factor = (TARGET_SHARE_SECS / observed).clamp(0.25, 4.0);
+        let next = vardiff(
+            self.difficulty,
+            self.network_difficulty,
+            self.window_shares,
+            elapsed,
+        );
         self.window_started = Instant::now();
         self.window_shares = 0;
-        if (0.7..=1.4).contains(&factor) {
-            return false;
-        }
-        self.difficulty = (self.difficulty * factor).max(MIN_DIFFICULTY);
-        true
+        let changed = next != self.difficulty;
+        self.difficulty = next;
+        changed
     }
 
     fn count(&self, update: impl FnOnce(&mut MinerStats)) {
@@ -1108,19 +1171,50 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.connections.fetch_sub(1, Ordering::Relaxed);
+        self.connections.release(self.remote.ip());
         self.handle
             .shared
             .miners
             .lock()
             .expect("pool miners lock poisoned")
             .remove(&self.id);
-        if let Some((address, _)) = self.worker {
+        if let Some(key) = self.key {
             let board = Arc::clone(&self.board);
-            let key = self.handle.preference().mode.template_key(address);
             // The board lock is async; a runtime is always there while sessions run.
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move { board.unsubscribe(key).await });
+            }
+        }
+    }
+}
+
+/// Open connections, in all and per IP address, so one host cannot take every slot.
+#[derive(Default)]
+struct ConnectionSlots {
+    per_ip: StdMutex<HashMap<IpAddr, usize>>,
+}
+
+impl ConnectionSlots {
+    fn acquire(&self, ip: IpAddr) -> bool {
+        let mut per_ip = self.per_ip.lock().expect("pool connections lock poisoned");
+        let total: usize = per_ip.values().sum();
+        let count = per_ip.entry(ip).or_default();
+        if total >= MAX_POOL_CONNECTIONS || *count >= MAX_CONNECTIONS_PER_IP {
+            if *count == 0 {
+                per_ip.remove(&ip);
+            }
+            return false;
+        }
+        *count += 1;
+        true
+    }
+
+    fn release(&self, ip: IpAddr) {
+        let mut per_ip = self.per_ip.lock().expect("pool connections lock poisoned");
+        if let Some(count) = per_ip.get_mut(&ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                per_ip.remove(&ip);
             }
         }
     }
@@ -1179,17 +1273,19 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), message: &Value) -> Result
         .context("writing Stratum message")
 }
 
-/// Reads one line of at most [`MAX_LINE_BYTES`] into `line`, without its end. `Ok(false)` at end
-/// of stream.
+/// Reads until `line` holds one whole line of at most [`MAX_LINE_BYTES`], without its end.
+/// `Ok(false)` at end of stream. Cancel-safe: it runs in a `select!`, so a partial line stays in
+/// `line` for the next call, and the caller takes the line only once this returns `Ok(true)`.
 async fn read_line(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
     line: &mut Vec<u8>,
 ) -> Result<bool> {
-    line.clear();
     loop {
+        // `fill_buf` is cancel-safe, and nothing below awaits, so bytes move from the reader to
+        // `line` whole or not at all.
         let available = reader.fill_buf().await.context("reading Stratum line")?;
         if available.is_empty() {
-            return Ok(!line.is_empty());
+            return Ok(false);
         }
         let (taken, done) = match available.iter().position(|byte| *byte == b'\n') {
             Some(end) => (end + 1, true),
@@ -1210,6 +1306,21 @@ async fn read_line(
             return Ok(true);
         }
     }
+}
+
+/// The difficulty that aims `shares` in `elapsed` seconds at one share per
+/// [`TARGET_SHARE_SECS`]: at most fourfold either way, never below [`MIN_DIFFICULTY`] and never
+/// above the network difficulty. Above it a fast miner would push the difficulty out of reach, and
+/// the way back would take one window per factor four. Small corrections are skipped.
+fn vardiff(difficulty: f64, network_difficulty: f64, shares: u32, elapsed: f64) -> f64 {
+    let ceiling = network_difficulty.max(MIN_DIFFICULTY);
+    let current = difficulty.clamp(MIN_DIFFICULTY, ceiling);
+    let observed = elapsed / f64::from(shares.max(1));
+    let factor = (TARGET_SHARE_SECS / observed).clamp(0.25, 4.0);
+    if (0.7..=1.4).contains(&factor) {
+        return current;
+    }
+    (current * factor).clamp(MIN_DIFFICULTY, ceiling)
 }
 
 /// Stratum sends the previous hash as the header's bytes with each 4-byte word reversed.
@@ -1507,6 +1618,8 @@ mod tests {
         assert_eq!(view.miners.len(), 1);
         assert_eq!(view.miners[0].accepted, 1);
         assert_ne!(address_from_public_key(&POOL_KEY), MINER);
+        // The miner's address is now used, so its wallet hands out a fresh one.
+        assert!(node.lock().await.address_used(&MINER));
 
         // The same share again, and work from before the new tip, are both refused.
         let again = miner.call("mining.submit", params).await;
@@ -1554,6 +1667,52 @@ mod tests {
             .await;
         assert_eq!(refused["error"][0], json!(24));
         assert!(miner.job.is_none());
+    }
+
+    #[test]
+    fn vardiff_aims_at_ten_seconds_and_stays_below_the_network() {
+        // 30 shares in 100 s is three times too fast; 30 in 30 s would be ten, capped at four.
+        assert!((vardiff(1_000.0, 1e9, 30, 100.0) - 3_000.0).abs() < 1e-6);
+        assert_eq!(vardiff(1_000.0, 1e9, 30, 30.0), 4_000.0);
+        // A flood at a tiny network difficulty cannot push it up, nor ever to infinity.
+        let mut difficulty = DEFAULT_DIFFICULTY;
+        for _ in 0..1_000 {
+            difficulty = vardiff(difficulty, 0.01, 30, 0.001);
+        }
+        assert_eq!(difficulty, MIN_DIFFICULTY);
+        let mut difficulty = 1.0;
+        for _ in 0..1_000 {
+            difficulty = vardiff(difficulty, 5_000.0, 30, 0.001);
+        }
+        assert_eq!(difficulty, 5_000.0);
+        // Once the network falls back, so does the difficulty, at once.
+        assert_eq!(vardiff(difficulty, 100.0, 1, 10.0), 100.0);
+        // One share in 60 s is too slow, but never below the minimum.
+        assert_eq!(vardiff(2.0, 1e9, 1, 60.0), MIN_DIFFICULTY);
+        assert_eq!(vardiff(1_000.0, 1e9, 6, 60.0), 1_000.0);
+    }
+
+    #[tokio::test]
+    async fn a_line_split_across_a_cancelled_read_is_kept_whole() {
+        let (mut sender, receiver) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(receiver);
+        let mut line = Vec::new();
+        sender.write_all(b"{\"id\":1,").await.unwrap();
+        // The read is cancelled, as when a work update wins the `select!`.
+        let cancelled =
+            tokio::time::timeout(Duration::from_millis(20), read_line(&mut reader, &mut line))
+                .await;
+        assert!(cancelled.is_err());
+        sender
+            .write_all(b"\"method\":\"x\"}\r\nnext")
+            .await
+            .unwrap();
+        assert!(read_line(&mut reader, &mut line).await.unwrap());
+        assert_eq!(line, b"{\"id\":1,\"method\":\"x\"}");
+        line.clear();
+        drop(sender);
+        // A partial last line at the end of the stream is no message.
+        assert!(!read_line(&mut reader, &mut line).await.unwrap());
     }
 
     #[test]
