@@ -4,8 +4,8 @@ The `iuna` binary serves public, read-only operator data and optional
 wallet management routes from the address configured with `--http`. The default
 is `127.0.0.1:8080`.
 
-`GET /` serves the responsive Dashboard, Wallet, Mining, P2P, Chain, Metrics and
-Settings screens. Initial Setup can create a new encrypted wallet, restore one
+`GET /` serves the responsive Dashboard, Wallet, Mining, Pool, P2P, Chain,
+Metrics and Settings screens. Initial Setup can create a new encrypted wallet, restore one
 from its 24-word recovery phrase, or unlock an existing wallet file. An entered
 operator token is kept in browser `sessionStorage`, never persistent local
 storage.
@@ -359,3 +359,39 @@ object to connected peers.
 Management routes return `401` for missing or invalid authentication, `423`
 when the wallet is locked, `400` for invalid wallet actions, and `503` when
 management is disabled.
+
+## Mining pool
+
+The node can open a Stratum v1 port so mining hardware such as a Bitaxe mines
+Heartbeats through it. Stratum mining starts at the activation height in
+`docs/protocol.md`; before it, miners can connect but get no work.
+
+`POST /api/pool` with
+`{ "enabled": true, "port": 3333, "mode": "solo", "fee_basis_points": 150 }`
+opens the pool on all interfaces; `false` closes it. The default port is `3333`,
+or `13333` on testnet, and must differ from the P2P port. The fee is in basis
+points (`150` is 1.5%, `0` keeps nothing, `10000` everything). Opening needs a
+node wallet, because the fee is paid to its key; the wallet may stay locked.
+The settings are saved in `pool.json` and survive restarts. A new port or switch
+reopens the listener and drops connected miners, which reconnect; a new fee
+applies from the next template. `GET /api/pool` returns the settings, whether
+the pool listens (`listening`, `error`), why it has no work (`work_error`), the
+activation height, the network difficulty, and every connected miner with its
+IP address, hashrate estimate, difficulty and shares, plus the last `50` blocks
+its miners found. It is an operator route because it shows IP addresses.
+
+Miners set the pool to `stratum+tcp://<node address>:<port>`, their user name to
+the iuna address their blocks should pay, optionally followed by `.worker`, and
+any password. In `solo` mode every miner works on its own blocks: a block it
+finds pays its address `100% - fee` of the Heartbeat payout through the header's
+reward split, and the node's key the rest. The node never holds a miner's
+reward. Other pool modes can share one template between miners.
+
+The pool rolls BIP320's version bits, gives each connection 4 bytes of
+extranonce 1 with 4 bytes of extranonce 2, refreshes work on every new tip and
+every 30 seconds, and aims each connection at one share per 10 seconds without
+ever setting a share difficulty above the network's. A share must keep the job's
+`ntime`. It serves at most `64` connections and templates for `16` payout
+addresses. A connection that does not authorize within a minute, is silent for
+15 minutes, or sends `100` rejected shares in a row is closed. Open the port to
+the local network only, unless remote miners should use it.

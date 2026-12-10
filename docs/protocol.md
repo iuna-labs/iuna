@@ -39,7 +39,8 @@ This is still experimental. The rules below describe the mainnet protocol, which
 - ticket confirmations before activation: `6` Heartbeats;
 - minimum ticket budget: `1,000,000` units (`0.01 IUNA`);
 - winner inclusion window: `3` Heartbeats;
-- version 4 transactions valid from Ledger reference height: `46,600`.
+- version 4 transactions valid from Ledger reference height: `46,600`;
+- Stratum proof of work and reward splits from Heartbeat height: `56,000`.
 
 The genesis miner key is the public RFC 8032 test key. Its secret is public too, so anyone can spend the genesis output. The first miner's node does exactly that to fund the first ticket.
 
@@ -52,7 +53,8 @@ The testnet is a separate chain for trying things out. Its coins have no value a
 - genesis hash: `000000343fb8b4999c9c2385dd5d3bd146c1699162a334db77e8cce9f8be15fe`;
 - genesis timestamp: `1795996800`;
 - default P2P port: `19444` (mainnet uses `9444`);
-- version 4 transactions valid from Ledger reference height: `100`.
+- version 4 transactions valid from Ledger reference height: `100`;
+- Stratum proof of work and reward splits from Heartbeat height: `17,000`.
 
 Because headers and signatures commit to the network ID and genesis hash, blocks and signed transactions of one network are invalid on the other.
 
@@ -110,11 +112,29 @@ A Heartbeat header contains at least:
 - Merkle root of the Heartbeat ticket transactions;
 - an optional Ledger candidate hash;
 - the shared post-state root;
-- a commitment to the synthetic payouts.
+- a commitment to the synthetic payouts;
+- from the Stratum activation height on: a block version, an 8-byte extranonce and a reward split.
 
-The block hash is `SHA256("IUNA-HEARTBEAT-v1" || canonical header)`, and a block is valid only if that hash is at most the header target.
+Below the Stratum activation height the block hash is `SHA256("IUNA-HEARTBEAT-v1" || canonical header)`. From it on, see [Stratum Proof of Work](#stratum-proof-of-work). Either way a block is valid only if its hash is at most the header target.
 
 The target is not chosen by the miner. Validators recompute it from the parent chain and require the header to match exactly. A block's own timestamp is checked separately and only affects the target of the next block. Consensus uses integer arithmetic only.
+
+### Stratum Proof of Work
+
+From the Stratum activation height on, a Heartbeat is mined the way Bitcoin mining hardware mines: the block hash is the double SHA-256 of an 80-byte header in Bitcoin's layout, shown with its bytes reversed as Bitcoin shows block hashes. Stratum v1 miners such as a Bitaxe can then mine Heartbeats without new firmware.
+
+The 80 bytes are, with integers little-endian:
+
+- the block version (`4` bytes). Miners may roll any of its bits; a node's own templates start from `0x20000000`;
+- the parent hash, reversed into Bitcoin's internal byte order (`32` bytes);
+- a Merkle root: the double SHA-256 of the coinbase below, its only transaction (`32` bytes);
+- the header timestamp (`4` bytes);
+- the target in Bitcoin's compact `nBits` encoding (`4` bytes). The encoding rounds down, so miners see a slightly harder target; the block is checked against the exact header target;
+- the nonce (`4` bytes).
+
+The coinbase is shaped like a Bitcoin coinbase, so mining firmware that decodes it finds what it expects. Its script holds the height as a 4-byte push, a 32-byte commitment and the 8-byte extranonce, and its single output is an empty `OP_RETURN`. The commitment is `SHA256("IUNA-HEARTBEAT-WORK-v1" || ...)` over every header field the 80 bytes do not carry: protocol version, network, height, parent, exact target, miner public key, ticket root, candidate hash, post-state root, payout commitment and reward split. A Stratum pool hands the coinbase out in two parts around the extranonce; the miner fills in its 4 bytes of extranonce 1 and 4 bytes of extranonce 2.
+
+From activation on the timestamp and nonce must fit in 32 bits. Below it the block version, extranonce and reward split must be empty, because the old hash does not cover them.
 
 ### Difficulty: Relative ASERT
 
@@ -367,7 +387,7 @@ For every non-genesis Heartbeat block:
    - ticket inclusion fees;
    - `F_Heartbeat` from an included sidecar.
 
-   Each lifecycle slice is deducted from that ticket's remaining balance in the same atomic step.
+   Each lifecycle slice is deducted from that ticket's remaining balance in the same atomic step. A header with a reward split divides this payout as described under [Reward Splits](#reward-splits).
 6. Remove only tickets whose height `H + K + 8` has been fully processed and whose `remaining(L) = 0`.
 7. Outputs created in step 5 can only be spent in a later block.
 8. Commit the full final state in the Heartbeat post-state root.
@@ -384,7 +404,15 @@ For an included candidate the settlement ID is:
 
 The canonical amounts in `S` are the breakdown at settlement, before the ticket batch: the inclusion fees and expenditure in it are still zero. Fixed output indexes under `S` identify the subsidy and the winner's fee share. The combined payout to the Heartbeat miner uses a separate ID over the parent, height, miner public key, candidate hash (or zero) and the canonical payout breakdown. All of these inputs are known before the new post-state root is computed.
 
+A header with a reward split appends the split to the preimage of the Heartbeat payout ID; without one the ID is unchanged.
+
 A synthetic output with amount zero is never created and cannot be referenced as an input. Its fixed index stays reserved, so other outputs do not shift. This also applies to a combined Heartbeat miner payout of zero. A settlement with no subsidy and no winner fees therefore creates no UTXOs under `S`.
+
+### Reward Splits
+
+From the Stratum activation height on, a header may split its Heartbeat payout over up to `64` addresses, each with a share in basis points (`10,000` is the whole payout). The addresses must be strictly ascending, every share at least `1`, and the shares together at most `10,000`. Share `i` receives `floor(total × basis points / 10,000)` at output index `i`; what is left goes to the miner public key at index `n`, the number of shares. Without a split that is index `0`, as before.
+
+A pool uses this to pay its miners directly in the block they find, while it keeps its fee as the rest for its own key. It never holds their reward.
 
 ## Confirmations and Finality
 
@@ -396,7 +424,7 @@ A synthetic output with amount zero is never created and cannot be referenced as
 
 ## Encoding and State Root
 
-Canonical encoding is big-endian and length-prefixed. Merkle trees are domain-separated and duplicate the last node on odd levels. Outputs encode a 32-byte address commitment; ticket inputs and version 3 transaction inputs reveal the matching public key. Inputs use Ed25519 only and sign a domain-separated SHA-256 digest of the network ID, the genesis hash, the unsigned transaction, the value of every spent output in input order, and their input index. A version 4 input encodes its condition (tag, then each key as scheme byte and length-prefixed key), a witness tag and, outside the signed part, the preimage and signature. Its signature therefore covers the full condition and the branch it spends, but not the preimage, which the condition's hash already fixes. Version 4 signs under its own domain, `IUNA-TX-SIGN-v2`. A transaction with an input that version 3 cannot express always uses the version 4 encoding, so two transactions never share an ID or a signing digest. Signed Ledger candidates use a separate domain and sign the network ID, genesis hash and unsigned candidate header with the winning ticket's mining key. The network scope stops signatures from being replayed on a fork or relaunch. The input values stop a node from misreporting a balance so that the wallet pays the difference as a fee: the signature would then be invalid. Synthetic Ledger output index `0` is the subsidy and index `1` the winner fees; the combined Heartbeat payout uses index `0`. Zero outputs are not created.
+Canonical encoding is big-endian and length-prefixed. Merkle trees are domain-separated and duplicate the last node on odd levels. Outputs encode a 32-byte address commitment; ticket inputs and version 3 transaction inputs reveal the matching public key. Inputs use Ed25519 only and sign a domain-separated SHA-256 digest of the network ID, the genesis hash, the unsigned transaction, the value of every spent output in input order, and their input index. A version 4 input encodes its condition (tag, then each key as scheme byte and length-prefixed key), a witness tag and, outside the signed part, the preimage and signature. Its signature therefore covers the full condition and the branch it spends, but not the preimage, which the condition's hash already fixes. Version 4 signs under its own domain, `IUNA-TX-SIGN-v2`. A transaction with an input that version 3 cannot express always uses the version 4 encoding, so two transactions never share an ID or a signing digest. Signed Ledger candidates use a separate domain and sign the network ID, genesis hash and unsigned candidate header with the winning ticket's mining key. The network scope stops signatures from being replayed on a fork or relaunch. The input values stop a node from misreporting a balance so that the wallet pays the difference as a fee: the signature would then be invalid. Synthetic Ledger output index `0` is the subsidy and index `1` the winner fees; the combined Heartbeat payout uses index `0`, or with a reward split the indexes described there. Zero outputs are not created.
 
 The state root commits the height, minted supply, Ledger block count, UTXOs and tracked tickets. The tip hash, timestamps, chainwork, heartbeat history and Ledger parent anchor are derived chain indexes. That is why there is no hash cycle when the hash of the including Heartbeat block becomes the next Ledger parent anchor.
 
@@ -406,7 +434,7 @@ The state root commits the height, minted supply, Ledger block count, UTXOs and 
 - Faster hardware does not create extra Ledger tickets; every node evaluates one hash per active ticket per heartbeat.
 - More expenditure deliberately gives more relative mining influence.
 - Expenditure is paid to Heartbeat miners, so a miner with hash share `h` gets back about `h` of every ticket budget, its own included. When all hashpower buys tickets, each miner's equilibrium Ledger weight equals its hash share and buyers without hashpower are priced out; in a thin ticket market active miners can hold more than their hash share [1].
-- The Heartbeat Chain uses SHA-256 PoW and is not ASIC-resistant. ASIC hashpower gives sequencing, censorship and reorg power over both layers.
+- The Heartbeat Chain uses SHA-256 PoW and is not ASIC-resistant; from the Stratum activation height on, Bitcoin mining hardware mines it directly. ASIC hashpower gives sequencing, censorship and reorg power over both layers.
 - Fresh Heartbeat hashes are economically, not cryptographically, hard to bias. A miner can discard a found block after seeing the lottery outcome. Expenditure payouts make that more expensive but do not guarantee that publishing is rational; Ledger rewards, ticket-weight concentration, censorship value and outside bribes remain part of the PoW security model.
 - Ledger winners select and sign non-empty transaction bodies. Heartbeat miners still choose which available signed candidate to include and may censor all of them until the mandatory empty deadline fallback. The fallback guarantees progress, not transaction neutrality or throughput. While fees are near zero, including only one's own candidate costs a miner nothing and turns some Ledger blocks into empty deadline sidecars [1].
 - The same censorship can delay an HTLC claim or refund past the other side's timeout. Atomic swaps need timeout margins of hours, not blocks.
