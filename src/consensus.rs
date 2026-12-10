@@ -152,7 +152,7 @@ pub const MAINNET: ChainParams = ChainParams {
     #[cfg(any(test, feature = "e2e"))]
     transaction_v4_height: 5,
     #[cfg(not(any(test, feature = "e2e")))]
-    stratum_pow_height: 56_000,
+    stratum_pow_height: 49_700,
     #[cfg(any(test, feature = "e2e"))]
     stratum_pow_height: 3,
     #[cfg(not(any(test, feature = "e2e")))]
@@ -186,7 +186,7 @@ pub const TESTNET: ChainParams = ChainParams {
     #[cfg(any(test, feature = "e2e"))]
     transaction_v4_height: 5,
     #[cfg(not(any(test, feature = "e2e")))]
-    stratum_pow_height: 17_000,
+    stratum_pow_height: 314,
     #[cfg(any(test, feature = "e2e"))]
     stratum_pow_height: 3,
     #[cfg(not(any(test, feature = "e2e")))]

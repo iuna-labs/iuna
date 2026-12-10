@@ -40,7 +40,7 @@ This is still experimental. The rules below describe the mainnet protocol, which
 - minimum ticket budget: `1,000,000` units (`0.01 IUNA`);
 - winner inclusion window: `3` Heartbeats;
 - version 4 transactions valid from Ledger reference height: `46,600`;
-- Stratum proof of work and reward splits from Heartbeat height: `56,000`.
+- Stratum proof of work and reward splits from Heartbeat height: `49,700`.
 
 The genesis miner key is the public RFC 8032 test key. Its secret is public too, so anyone can spend the genesis output. The first miner's node does exactly that to fund the first ticket.
 
@@ -54,7 +54,7 @@ The testnet is a separate chain for trying things out. Its coins have no value a
 - genesis timestamp: `1795996800`;
 - default P2P port: `19444` (mainnet uses `9444`);
 - version 4 transactions valid from Ledger reference height: `100`;
-- Stratum proof of work and reward splits from Heartbeat height: `17,000`.
+- Stratum proof of work and reward splits from Heartbeat height: `314`.
 
 Because headers and signatures commit to the network ID and genesis hash, blocks and signed transactions of one network are invalid on the other.
 
