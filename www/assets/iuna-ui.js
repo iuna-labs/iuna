@@ -130,6 +130,11 @@ window.iunaApp = function iunaApp() {
     contactEditingAddress: null,
     passwordForm: { current: "", next: "", confirmation: "", busy: false },
     p2pForm: { publicEnabled: false, bindPort: 9444, publicAddress: "", busy: false, dirty: false },
+    // GET /api/pool: settings, listener, miners and found blocks. Null until the first answer.
+    pool: null,
+    poolError: false,
+    // The fee is edited in percent and saved in basis points.
+    poolForm: { enabled: false, port: 3333, feePercent: "0", busy: false, dirty: false },
     heartbeats: [],
     ledgerBlocks: [],
     mempool: { ledger_transactions: [], mining_tickets: [] },
@@ -251,7 +256,7 @@ window.iunaApp = function iunaApp() {
     },
 
     tabs() {
-      return ["dashboard", "wallet", "mining", "p2p", "chain", "metrics", "settings"];
+      return ["dashboard", "wallet", "mining", "pool", "p2p", "chain", "metrics", "settings"];
     },
 
     tabFromHash() {
@@ -268,6 +273,7 @@ window.iunaApp = function iunaApp() {
       if (changed && (tab === "wallet" || tab === "dashboard")) this.refresh(true);
       if (changed && tab === "metrics") this.refreshMetrics();
       if (changed && tab === "mining") this.refreshMiningSummary(true);
+      if (changed && tab === "pool") this.refreshPool();
       if (changed && tab === "chain") {
         this.chainDefaultSelectionPending = true;
         this.selectDefaultChainBlock();
@@ -361,6 +367,7 @@ window.iunaApp = function iunaApp() {
         dashboard: "Dashboard",
         wallet: "Wallet",
         mining: "Mining",
+        pool: "Pool",
         p2p: "P2P",
         chain: "Chain",
         metrics: "Metrics",
@@ -855,6 +862,7 @@ window.iunaApp = function iunaApp() {
         if (!this.mining.busy) this.mining.workers = Number(status.heartbeat_mining_workers || 1);
         void this.reconcileSelectedTransaction();
         if (this.tab === "metrics") await this.refreshMetrics(true);
+        if (this.tab === "pool") await this.refreshPool();
         if (!status.wallet_unlocked || this.miningSummary?.public_key !== status.wallet_public_key) {
           this.miningSummary = null;
         }
@@ -973,6 +981,118 @@ window.iunaApp = function iunaApp() {
         throw error;
       }
       return payload;
+    },
+
+    async refreshPool() {
+      try {
+        this.applyPool(await this.getJson("/api/pool"));
+        this.poolError = false;
+      } catch {
+        this.poolError = true;
+      }
+    },
+
+    applyPool(pool) {
+      this.pool = pool;
+      if (this.poolForm.busy || this.poolForm.dirty) return;
+      this.poolForm.enabled = pool.enabled === true;
+      this.poolForm.port = Number(pool.port);
+      this.poolForm.feePercent = String(Number(pool.fee_basis_points || 0) / 100);
+    },
+
+    // Saves the form; `enabled` comes from the switch, which saves at once.
+    async savePool(enabled = this.poolForm.enabled) {
+      const port = Number(this.poolForm.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        this.notify("Pool port must be between 1 and 65535", "error");
+        return;
+      }
+      const fee = Number(String(this.poolForm.feePercent).trim().replace(",", "."));
+      const basisPoints = Math.round(fee * 100);
+      if (!Number.isFinite(fee) || basisPoints < 0 || basisPoints > 10_000 || Math.abs(fee * 100 - basisPoints) > 1e-6) {
+        this.notify("Pool fee must be between 0% and 100%, in steps of 0.01%", "error");
+        return;
+      }
+      this.poolForm.busy = true;
+      try {
+        const pool = await this.postJson("/api/pool", {
+          enabled,
+          port,
+          mode: this.pool?.mode || "solo",
+          fee_basis_points: basisPoints,
+        });
+        this.poolForm.dirty = false;
+        this.poolForm.busy = false;
+        this.applyPool(pool);
+        this.notify(enabled ? "Pool settings saved" : "Pool closed", "success");
+      } catch (error) {
+        this.poolForm.enabled = this.pool?.enabled === true;
+        this.notify(error.message, "error");
+      } finally {
+        this.poolForm.busy = false;
+      }
+    },
+
+    // Below activation the node has no Stratum work to hand out.
+    poolActivationPending() {
+      const activation = Number(this.pool?.activation_height);
+      const height = Number(this.status.heartbeat_height);
+      return Number.isFinite(activation) && Number.isFinite(height) && height + 1 < activation;
+    },
+
+    poolActivationLabel() {
+      const remaining = Number(this.pool?.activation_height) - Number(this.status.heartbeat_height) - 1;
+      const hours = (remaining * 60) / 3600;
+      const eta = hours >= 48 ? `${Math.round(hours / 24)} days` : hours >= 1 ? `${Math.round(hours)} hours` : `${Math.max(1, Math.round(remaining))} minutes`;
+      return `Stratum mining starts at Heartbeat ${this.pool?.activation_height}, about ${eta} from now. Until then miners can connect but get no work.`;
+    },
+
+    poolStateLabel() {
+      if (!this.pool) return this.poolError ? "Unavailable" : "Loading";
+      if (!this.pool.enabled) return "Closed";
+      if (this.pool.error) return "Not listening";
+      if (!this.pool.listening) return "Starting";
+      if (this.pool.work_error || this.poolActivationPending()) return "Waiting for work";
+      return this.pool.miners.length ? "Mining" : "Open";
+    },
+
+    poolStateClass() {
+      const label = this.poolStateLabel();
+      if (label === "Mining" || label === "Open") return "good";
+      if (label === "Not listening" || label === "Unavailable") return "bad";
+      return label === "Closed" ? "idle" : "warn";
+    },
+
+    // Miners on the local network need this machine's address, which a page on localhost does not know.
+    poolUrl() {
+      const host = window.location.hostname;
+      const local = !host || host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+      return `stratum+tcp://${local ? "<this computer's IP>" : host}:${this.pool?.port ?? this.poolForm.port}`;
+    },
+
+    poolFeeLabel(basisPoints = this.pool?.fee_basis_points) {
+      return `${Number((Number(basisPoints || 0) / 100).toFixed(2))}%`;
+    },
+
+    // Stratum difficulty: tiny on a young network, in the millions for a fleet of ASICs.
+    shareDifficultyLabel(value) {
+      const difficulty = Number(value);
+      if (!Number.isFinite(difficulty) || difficulty <= 0) return "—";
+      if (difficulty < 1) return difficulty.toPrecision(3);
+      const units = ["", "k", "M", "G", "T", "P", "E"];
+      let scaled = difficulty;
+      let unit = 0;
+      while (scaled >= 1000 && unit < units.length - 1) {
+        scaled /= 1000;
+        unit += 1;
+      }
+      return `${scaled.toFixed(scaled >= 100 || unit === 0 ? 0 : 1)}${units[unit]}`;
+    },
+
+    poolBlockResultLabel(result) {
+      if (result === "accepted") return "Accepted";
+      if (result === "orphaned") return "Orphaned";
+      return `Refused: ${result}`;
     },
 
     async saveP2pSettings() {

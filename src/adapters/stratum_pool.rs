@@ -129,7 +129,8 @@ impl MinerStats {
             .iter()
             .filter(|(at, _)| now.duration_since(*at) <= HASHRATE_WINDOW)
             .map(|(_, difficulty)| difficulty)
-            .sum();
+            // Not `sum`: an empty float sum is -0.0, which reads oddly in JSON.
+            .fold(0.0, |total, difficulty| total + difficulty);
         work * 4_294_967_296.0 / span
     }
 }
@@ -267,7 +268,9 @@ impl PoolHandle {
                 .network_difficulty
                 .lock()
                 .expect("pool difficulty lock poisoned"),
-            hashrate: miners.iter().map(|miner| miner.hashrate).sum(),
+            hashrate: miners
+                .iter()
+                .fold(0.0, |total, miner| total + miner.hashrate),
             miners,
             blocks: self
                 .shared

@@ -488,7 +488,7 @@ test('mining explains and meters both kinds of mining power', () => {
   assert.match(html, /class="mining-meter"/);
   assert.match(html, /class="mining-meter ledger"/);
   assert.match(html, /\.info-popover \{[^}]*letter-spacing: normal; text-transform: none;/);
-  assert.equal(html.match(/class="info-details" @click\.outside="\$el\.open = false"/g)?.length, 9);
+  assert.equal(html.match(/class="info-details" @click\.outside="\$el\.open = false"/g)?.length, 10);
 });
 
 test('node UI converts IUNA amounts at consensus precision', () => {
@@ -702,6 +702,52 @@ test('command-number shortcuts open sidebar screens only when no dialog is open'
   press({ code: 'Digit1', key: '1' });
   assert.equal(app.tab, 'mining', 'shortcuts are disabled behind the confirm dialog');
   assert.equal(prevented, 1);
+});
+
+test('the pool screen saves its fee in basis points and reports what the node does', async () => {
+  const { app, messages } = nodeApp();
+  app.handleKeydown({ key: '4', code: 'Digit4', metaKey: true, preventDefault: () => {} });
+  assert.equal(app.tab, 'pool');
+  assert.equal(app.pageTitle('pool'), 'Pool');
+
+  const posted = [];
+  const view = (overrides) => ({
+    enabled: true, port: 3333, mode: 'solo', fee_basis_points: 150, listening: '0.0.0.0:3333',
+    error: null, work_error: null, activation_height: 100, network_difficulty: 0.5, hashrate: 0,
+    miners: [], blocks: [], ...overrides,
+  });
+  app.postJson = async (path, body) => { posted.push({ path, body }); return view({ fee_basis_points: body.fee_basis_points }); };
+  app.applyPool(view({ enabled: false, fee_basis_points: 0 }));
+  app.poolForm.feePercent = '1,25';
+  await app.savePool(true);
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ path: '/api/pool', body: { enabled: true, port: 3333, mode: 'solo', fee_basis_points: 125 } }]);
+  assert.equal(app.poolFeeLabel(), '1.25%');
+  for (const fee of ['-1', '100.01', '0.001', 'x']) {
+    app.poolForm.feePercent = fee;
+    await app.savePool(true);
+  }
+  assert.equal(posted.length, 1, 'invalid fees are not sent');
+  assert.equal(messages.filter((message) => message.kind === 'error').length, 4);
+
+  app.status = { heartbeat_height: 98 };
+  app.applyPool(view());
+  assert.equal(app.poolActivationPending(), true);
+  assert.equal(app.poolStateLabel(), 'Waiting for work');
+  assert.match(app.poolActivationLabel(), /Heartbeat 100/);
+  app.status = { heartbeat_height: 99 };
+  assert.equal(app.poolActivationPending(), false);
+  assert.equal(app.poolStateLabel(), 'Open');
+  app.applyPool(view({ miners: [{ id: 1 }] }));
+  assert.equal(app.poolStateLabel(), 'Mining');
+  app.applyPool(view({ listening: null, error: 'cannot open port 3333: in use' }));
+  assert.equal(app.poolStateLabel(), 'Not listening');
+  assert.equal(app.poolStateClass(), 'bad');
+  app.applyPool(view({ enabled: false }));
+  assert.equal(app.poolStateLabel(), 'Closed');
+
+  assert.equal(app.shareDifficultyLabel(0.015625), '0.0156');
+  assert.equal(app.shareDifficultyLabel(512), '512');
+  assert.equal(app.shareDifficultyLabel(2_350_000), '2.4M');
 });
 
 test('mining controls separate manual tickets from continuous read-only state', async () => {

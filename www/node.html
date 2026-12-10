@@ -226,6 +226,12 @@
     .status-tile.warn .state-dot { background: var(--amber); }
     .status-tile.bad .state-dot { background: var(--danger-text); }
     .status-tile.idle .state-dot { background: var(--line-strong); }
+    .pool-state { display: inline-flex; align-items: center; gap: 8px; }
+    .pool-state.good .state-dot { background: var(--positive); }
+    .pool-state.warn .state-dot { background: var(--amber); }
+    .pool-state.bad .state-dot { background: var(--danger-text); }
+    .pool-state.idle .state-dot { background: var(--line-strong); }
+    .pool-connect code { overflow-wrap: anywhere; }
     .status-tile.warn .status-tile-value { color: var(--amber-text); }
     .status-tile.bad .status-tile-value { color: var(--danger-text); }
     .status-tile.idle .status-tile-value { color: var(--muted); }
@@ -833,6 +839,12 @@
     .status-tile.warn .state-dot { background: var(--amber); }
     .status-tile.bad .state-dot { background: var(--danger-text); }
     .status-tile.idle .state-dot { background: var(--line-strong); }
+    .pool-state { display: inline-flex; align-items: center; gap: 8px; }
+    .pool-state.good .state-dot { background: var(--accent); }
+    .pool-state.warn .state-dot { background: var(--amber); }
+    .pool-state.bad .state-dot { background: var(--danger-text); }
+    .pool-state.idle .state-dot { background: var(--line-strong); }
+    .pool-connect code { overflow-wrap: anywhere; }
     .status-tile.warn .status-tile-value { color: var(--amber-text); }
     .status-tile.bad .status-tile-value { color: var(--danger-text); }
     .status-tile.idle .status-tile-value { color: var(--muted); }
@@ -1244,6 +1256,7 @@
         <button class="nav-button" :class="{active: tab === 'dashboard'}" :aria-current="tab === 'dashboard' ? 'page' : null" @click="setTab('dashboard')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1"></rect><rect x="13.5" y="3.5" width="7" height="7" rx="1"></rect><rect x="3.5" y="13.5" width="7" height="7" rx="1"></rect><rect x="13.5" y="13.5" width="7" height="7" rx="1"></rect></svg><span class="nav-label">Dashboard</span><span class="nav-shortcut" x-show="shortcutKeyHeld" x-text="shortcutNumber('dashboard')" aria-hidden="true"></span></button>
         <button class="nav-button" :class="{active: tab === 'wallet'}" :aria-current="tab === 'wallet' ? 'page' : null" @click="setTab('wallet')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3z"></path><path d="M3 7V5a2 2 0 0 1 2-2h12"></path><path d="M16 13h3"></path></svg><span class="nav-label">Wallet</span><span class="nav-shortcut" x-show="shortcutKeyHeld" x-text="shortcutNumber('wallet')" aria-hidden="true"></span></button>
         <button class="nav-button" :class="{active: tab === 'mining'}" :aria-current="tab === 'mining' ? 'page' : null" @click="setTab('mining')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5"></path><path d="M4 19h16"></path><path d="M7 15l4-4 3 3 5-7"></path></svg><span class="nav-label">Mining</span><span class="nav-shortcut" x-show="shortcutKeyHeld" x-text="shortcutNumber('mining')" aria-hidden="true"></span></button>
+        <button class="nav-button" :class="{active: tab === 'pool'}" :aria-current="tab === 'pool' ? 'page' : null" @click="setTab('pool')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="6" rx="1"></rect><rect x="3.5" y="14" width="17" height="6" rx="1"></rect><path d="M7 7h.01"></path><path d="M7 17h.01"></path><path d="M11 7h6"></path><path d="M11 17h6"></path></svg><span class="nav-label">Pool</span><span class="nav-shortcut" x-show="shortcutKeyHeld" x-text="shortcutNumber('pool')" aria-hidden="true"></span></button>
         <button class="nav-button" :class="{active: tab === 'p2p'}" :aria-current="tab === 'p2p' ? 'page' : null" @click="setTab('p2p')"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="6" r="3"></circle><circle cx="18" cy="18" r="3"></circle><path d="M8.5 10.5 15.5 7.5"></path><path d="M8.5 13.5 15.5 16.5"></path></svg><span class="nav-label">P2P</span><span class="nav-shortcut" x-show="shortcutKeyHeld" x-text="shortcutNumber('p2p')" aria-hidden="true"></span></button>
         <button class="nav-button" :class="{active: tab === 'chain'}" :aria-current="tab === 'chain' ? 'page' : null" @click="setTab('chain')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="9" width="5.5" height="5.5"></rect><rect x="9.25" y="9" width="5.5" height="5.5"></rect><rect x="17" y="9" width="5.5" height="5.5"></rect></svg><span class="nav-label">Chain</span><span class="nav-shortcut" x-show="shortcutKeyHeld" x-text="shortcutNumber('chain')" aria-hidden="true"></span></button>
         <button class="nav-button" :class="{active: tab === 'metrics'}" :aria-current="tab === 'metrics' ? 'page' : null" @click="setTab('metrics')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5"></path><path d="M4 19h16"></path><path d="M7 15l3-4 3 2 4-7"></path><path d="M7 17h10"></path></svg><span class="nav-label">Metrics</span><span class="nav-shortcut" x-show="shortcutKeyHeld" x-text="shortcutNumber('metrics')" aria-hidden="true"></span></button>
@@ -1487,6 +1500,48 @@
           </div>
         </article>
         <div class="notice" x-show="status.network && !browserCanManage()" style="margin-top:16px">Mining controls are read-only in this browser.</div>
+      </section>
+
+      <section x-show="tab === 'pool'">
+        <article class="panel mining-panel">
+          <div class="panel-head"><div class="title-with-pill"><h2>Stratum pool</h2><span class="pane-tag">Solo</span></div><label class="toggle-switch" :class="{active: poolForm.enabled}"><input type="checkbox" :checked="poolForm.enabled" @change="poolForm.enabled = $event.target.checked; savePool($event.target.checked)" :disabled="poolForm.busy || !browserCanManage() || !pool"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span x-text="poolForm.enabled ? 'Open' : 'Closed'"></span></label></div>
+          <p class="mining-intro">Open a Stratum port so mining hardware such as a Bitaxe can mine Heartbeats through this node. Each miner mines its own blocks: a block it finds pays its own address directly, less the fee below, which goes to this node's wallet.</p>
+          <div class="notice" x-show="pool && poolActivationPending()" x-text="poolActivationLabel()" style="margin-bottom:16px"></div>
+          <form class="form-row" @submit.prevent="savePool()" x-show="browserCanManage()">
+            <label>Port<input x-model.number="poolForm.port" @input="poolForm.dirty = true" type="number" min="1" max="65535" step="1" required></label>
+            <label>Fee for this node (%)<input x-model="poolForm.feePercent" @input="poolForm.dirty = true" type="number" min="0" max="100" step="0.01" required></label>
+            <button class="primary" type="submit" :disabled="poolForm.busy || !pool" x-text="poolForm.busy ? 'Saving…' : 'Save'"></button>
+          </form>
+          <div class="grid mining-stats">
+            <div class="stat"><div class="stat-label">Status</div><div class="stat-value"><span class="pool-state" :class="poolStateClass()"><span class="state-dot" aria-hidden="true"></span><span x-text="poolStateLabel()"></span></span></div></div>
+            <div class="stat"><div class="stat-label">Miners</div><div class="stat-value" x-text="pool?.miners.length ?? 0"></div></div>
+            <div class="stat"><div class="stat-label title-with-pill">Pool hashrate <details class="info-details" @click.outside="$el.open = false"><summary aria-label="How is the pool hashrate estimated?">i</summary><div class="info-popover">Estimated from the accepted shares of the last ten minutes: a share of difficulty D stands for about D × 2<sup>32</sup> hashes.</div></details></div><div class="stat-value" x-text="hashrateLabel(pool?.hashrate)"></div></div>
+            <div class="stat"><div class="stat-label">Network difficulty</div><div class="stat-value" x-text="shareDifficultyLabel(pool?.network_difficulty)"></div></div>
+            <div class="stat"><div class="stat-label">Fee</div><div class="stat-value" x-text="poolFeeLabel()"></div></div>
+            <div class="stat"><div class="stat-label">Blocks found</div><div class="stat-value" x-text="pool?.blocks.filter((block) => block.result === 'accepted').length ?? 0"></div></div>
+          </div>
+          <div class="notice pool-connect" style="margin-top:16px">
+            <p>Set the miner's pool to <code x-text="poolUrl()"></code>.</p>
+            <p>User: the iuna address the miner's blocks should pay, optionally followed by a worker name, for example <code x-text="`${status.wallet_receive_address || '<your iuna address>'}.bitaxe`"></code>. Password: anything.</p>
+            <p>The port must be reachable from the miner; on a router or firewall, open it to your local network only.</p>
+          </div>
+          <div class="mining-runtime" :class="{active: poolStateClass() === 'good'}" role="status"><span class="mining-runtime-dot" aria-hidden="true"></span><span x-text="pool?.error || pool?.work_error || (pool?.listening ? `Listening on ${pool.listening}` : (pool?.enabled ? 'Starting…' : 'The pool is closed'))"></span></div>
+        </article>
+        <article class="panel">
+          <div class="panel-head"><h2>Miners</h2><span class="muted"><span x-text="pool?.miners.length ?? 0"></span>&nbsp;connected</span></div>
+          <div class="table-wrap" x-show="pool?.miners.length">
+            <table class="peer-table"><thead><tr><th>Worker</th><th>Pays</th><th>Hashrate</th><th>Difficulty</th><th>Shares</th><th>Best share</th><th>Last share</th><th>Device</th><th>Connected</th></tr></thead><tbody><template x-for="miner in pool?.miners || []" :key="miner.id"><tr><td x-text="miner.worker || '-'"></td><td><code :title="miner.address" x-text="miner.address ? contactName(miner.address) || short(miner.address) : 'Not authorized'"></code></td><td x-text="hashrateLabel(miner.hashrate)"></td><td x-text="shareDifficultyLabel(miner.difficulty)"></td><td :title="`${miner.accepted} accepted · ${miner.rejected} rejected · ${miner.stale} stale`" x-text="`${miner.accepted} / ${miner.rejected + miner.stale}`"></td><td x-text="shareDifficultyLabel(miner.best_share)"></td><td x-text="miner.last_share_at ? timeLabel(miner.last_share_at) : '-'"></td><td :title="miner.remote" x-text="miner.user_agent || miner.remote"></td><td x-text="timeLabel(miner.connected_at)"></td></tr></template></tbody></table>
+          </div>
+          <div class="empty" x-show="!pool?.miners.length">No miners connected.</div>
+        </article>
+        <article class="panel">
+          <div class="panel-head"><h2>Blocks found</h2><span class="muted">Since the node started</span></div>
+          <div class="table-wrap" x-show="pool?.blocks.length">
+            <table class="peer-table"><thead><tr><th>Heartbeat</th><th>Hash</th><th>Worker</th><th>Paid to</th><th>Result</th><th>Found</th></tr></thead><tbody><template x-for="block in pool?.blocks || []" :key="block.block_hash"><tr><td><button type="button" class="link" @click="openHeartbeatHeight(block.height)" x-text="`#${block.height}`"></button></td><td><code :title="block.block_hash" x-text="short(block.block_hash)"></code></td><td x-text="block.worker || '-'"></td><td><code :title="block.address" x-text="contactName(block.address) || short(block.address)"></code></td><td x-text="poolBlockResultLabel(block.result)"></td><td x-text="timeLabel(block.found_at)"></td></tr></template></tbody></table>
+          </div>
+          <div class="empty" x-show="!pool?.blocks.length">No blocks found by pool miners yet.</div>
+        </article>
+        <div class="notice" x-show="status.network && !browserCanManage()" style="margin-top:16px">Pool settings are read-only in this browser.</div>
       </section>
 
       <section x-show="tab === 'p2p'">
