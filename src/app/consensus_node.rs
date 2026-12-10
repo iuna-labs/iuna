@@ -13,9 +13,9 @@ use anyhow::{Context, Result, bail};
 use crate::consensus::{
     Address, CandidateHeader, Chain, ConsensusError, ConsensusState, Hash, HeartbeatBlock,
     InclusionWinners, MAX_HEARTBEAT_BLOCK_BYTES, MAX_LEDGER_SIDECAR_BYTES, OutPoint, Output,
-    PROTOCOL_VERSION, PublicKey, Sidecar, TicketTransaction, Transaction, Winner, Witness,
-    address_from_public_key, inclusion_winners, merkle_root, mine_child, mine_child_until,
-    mine_child_until_counted, mine_child_with_workers, tracked_ticket_capacity,
+    PROTOCOL_VERSION, PublicKey, RewardShare, Sidecar, TicketTransaction, Transaction, Winner,
+    Witness, address_from_public_key, child_template, inclusion_winners, merkle_root, mine_child,
+    mine_child_until, mine_child_until_counted, mine_child_with_workers, tracked_ticket_capacity,
     validate_pending_candidate_with, validate_pending_ticket, validate_pending_tickets,
     validate_pending_transaction, validate_pending_transactions_at,
 };
@@ -215,6 +215,30 @@ impl PreparedHeartbeat {
             .checked_add(1)
             .context("Heartbeat timestamp overflow")?;
         Ok(now.max(earliest))
+    }
+
+    /// The Heartbeat this work builds on.
+    pub fn parent(&self) -> &ConsensusState {
+        &self.parent
+    }
+
+    /// Work for a Stratum miner: every commitment filled in, paying `reward_split` and the rest
+    /// to `miner_public_key`. The miner searches nonce, extranonce and version bits.
+    pub fn template(
+        &self,
+        timestamp: u64,
+        miner_public_key: PublicKey,
+        reward_split: Vec<RewardShare>,
+    ) -> Result<HeartbeatBlock> {
+        child_template(
+            &self.parent,
+            timestamp,
+            miner_public_key,
+            reward_split,
+            self.tickets.clone(),
+            self.sidecar.clone(),
+        )
+        .context("building Heartbeat template")
     }
 
     /// Search for a nonce until one is found (`Some`) or `stop` is set (`None`).

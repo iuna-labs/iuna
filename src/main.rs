@@ -29,6 +29,7 @@ use iuna::{
             AdmittedListener, MAX_OPERATOR_HTTP_CONNECTIONS, MAX_PUBLIC_HTTP_CONNECTIONS,
             raise_open_file_limit,
         },
+        stratum_pool::{PayoutKey, PoolHandle, run_pool},
     },
     app::{
         consensus_node::Node,
@@ -334,6 +335,28 @@ async fn main() -> Result<()> {
         Arc::clone(&ledger_last_ticket_height),
         relay.clone(),
     ));
+    let pool_preference =
+        consensus_local_state::load_pool(&options.data_dir).unwrap_or_else(|error| {
+            eprintln!("saved pool preference ignored: {error:#}");
+            consensus_local_state::PoolPreference::default()
+        });
+    let pool = PoolHandle::new(
+        pool_preference,
+        Some(consensus_local_state::pool_path(&options.data_dir)),
+    );
+    let pool_wallet = Arc::clone(&wallet_state);
+    let payout_key: PayoutKey = Arc::new(move || {
+        pool_wallet
+            .read()
+            .expect("wallet state lock poisoned")
+            .public_key
+    });
+    let pool_task = tokio::spawn(run_pool(
+        pool.clone(),
+        Arc::clone(&node),
+        payout_key,
+        Some(relay.clone()),
+    ));
     let http_state = ConsensusHttpState {
         node_instance_id,
         node: Arc::clone(&node),
@@ -353,6 +376,7 @@ async fn main() -> Result<()> {
         p2p_runtime_addr: network.local_addr(),
         p2p_command_line_override: options.p2p_addr_configured,
         p2p_advertisement,
+        pool,
     };
     let application = operator_router(http_state.clone(), options.http_addr, &options.http_hosts);
     let server = axum::serve(
@@ -381,6 +405,8 @@ async fn main() -> Result<()> {
     let _ = mining.await;
     ledger_mining_task.abort();
     let _ = ledger_mining_task.await;
+    pool_task.abort();
+    let _ = pool_task.await;
     // Peers stop first, so nothing they relay changes the mempool after its final save. Not
     // aborted: a save already running finishes first, so it cannot land after the final one.
     network.shutdown().await;

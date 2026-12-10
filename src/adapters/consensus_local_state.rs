@@ -1,5 +1,5 @@
 //! Small JSON files in the data directory for node-local state that is not consensus data:
-//! the pending mempool and the operator's mining and P2P preferences.
+//! the pending mempool and the operator's mining, P2P and pool preferences.
 
 use std::{
     fs,
@@ -14,7 +14,13 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::consensus::{ChainParams, Sidecar, TicketTransaction, Transaction, chain_params};
+use crate::{
+    app::pool_policy::{PoolMode, default_stratum_port},
+    consensus::{
+        ChainParams, REWARD_SHARE_DENOMINATOR, Sidecar, TicketTransaction, Transaction,
+        chain_params,
+    },
+};
 
 /// A mempool snapshot is rebuilt from at most this many bytes; anything larger is ignored.
 const MAX_MEMPOOL_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -23,6 +29,7 @@ const MAX_LEGACY_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
 const INSTANCE_ID_BYTES: usize = 16;
 static MINING_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static P2P_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static POOL_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct MempoolSnapshot {
@@ -65,6 +72,62 @@ impl P2pPreference {
             public_address: None,
         }
     }
+}
+
+/// The operator's mining pool: whether its Stratum port is open, on which port, how it pays and
+/// what it keeps.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PoolPreference {
+    pub enabled: bool,
+    pub port: u16,
+    #[serde(default)]
+    pub mode: PoolMode,
+    /// The node's share of each pool block's Heartbeat payout, in basis points; 0 keeps nothing.
+    pub fee_basis_points: u16,
+}
+
+impl Default for PoolPreference {
+    fn default() -> Self {
+        Self::for_network(chain_params())
+    }
+}
+
+impl PoolPreference {
+    /// A closed pool on the network's default Stratum port, without a fee.
+    pub fn for_network(params: &ChainParams) -> Self {
+        Self {
+            enabled: false,
+            port: default_stratum_port(params.network),
+            mode: PoolMode::Solo,
+            fee_basis_points: 0,
+        }
+    }
+
+    pub fn validate(self) -> Result<Self> {
+        if self.port == 0 {
+            anyhow::bail!("pool port must be between 1 and 65535");
+        }
+        if self.fee_basis_points > REWARD_SHARE_DENOMINATOR {
+            anyhow::bail!("pool fee must be between 0% and 100%");
+        }
+        Ok(self)
+    }
+}
+
+pub fn pool_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("pool.json")
+}
+
+pub fn load_pool(data_dir: &Path) -> Result<PoolPreference> {
+    read_json::<PoolPreference>(&pool_path(data_dir), MAX_PREFERENCE_FILE_BYTES)?
+        .map_or_else(|| Ok(PoolPreference::default()), PoolPreference::validate)
+}
+
+pub fn save_pool(path: &Path, preference: &PoolPreference) -> Result<()> {
+    let _guard = POOL_WRITE_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("pool preference lock poisoned"))?;
+    write_json(path, &preference.validate()?)
 }
 
 pub fn mempool_path(data_dir: &Path) -> PathBuf {

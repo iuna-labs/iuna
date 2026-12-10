@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     adapters::{
         consensus_index_html::INDEX_HTML,
-        consensus_local_state::{self, MiningPreference, P2pPreference},
+        consensus_local_state::{self, MiningPreference, P2pPreference, PoolPreference},
         consensus_network::{
             ConnectedPeer, ConsensusRelay, P2pAdvertisement, PeerAddress, PeerRegistry, PeerTarget,
             SharedConsensusNode,
@@ -38,10 +38,12 @@ use crate::{
             ConsensusUiStore, UiHeartbeat, UiLeaderboards, UiMetric, UiMiningSummary, WalletRewards,
         },
         consensus_wallet_store,
+        stratum_pool::{PoolHandle, PoolView},
     },
     app::{
         consensus_node::{ChainRepository, HtlcStatus, Node},
         mining_policy::{automatic_ticket_budget, other_active_ticket_weight},
+        pool_policy::PoolMode,
         wallet_commands::{
             HtlcSpend, MAX_HTLC_TIMEOUT_HEARTBEATS, TicketParameters, TransferLimit,
             WALLET_ADDRESS_SCAN_LIMIT, Wallet,
@@ -79,6 +81,7 @@ pub struct ConsensusHttpState {
     pub p2p_runtime_addr: SocketAddr,
     pub p2p_command_line_override: bool,
     pub p2p_advertisement: P2pAdvertisement,
+    pub pool: PoolHandle,
 }
 
 pub struct WalletState {
@@ -153,6 +156,16 @@ pub struct P2pSettingsView {
     pub runtime_public: bool,
     pub restart_required: bool,
     pub command_line_override: bool,
+}
+
+/// New pool settings. The fee is in basis points: 150 is 1.5%.
+#[derive(Debug, Deserialize)]
+pub struct PoolSettingsRequest {
+    pub enabled: bool,
+    pub port: u16,
+    #[serde(default)]
+    pub mode: PoolMode,
+    pub fee_basis_points: u16,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1038,6 +1051,7 @@ pub fn router(state: ConsensusHttpState) -> Router {
         .route("/api/ledger-mining", post(set_ledger_mining))
         .route("/api/peers", post(change_peer))
         .route("/api/settings/p2p", post(set_p2p_settings))
+        .route("/api/pool", post(set_pool_settings))
         .route("/api/hash-mining/heartbeat", post(mine_heartbeat))
         .route_layer(DefaultBodyLimit::max(4 * 1024))
         .route_layer(middleware::from_fn_with_state(
@@ -1056,6 +1070,7 @@ pub fn router(state: ConsensusHttpState) -> Router {
         .route("/api/mempool", get(mempool))
         .route("/api/mempool/{id}", get(mempool_item))
         .route("/api/peers", get(peers))
+        .route("/api/pool", get(pool_status))
         .route("/api/wallet/activity", get(wallet_activity))
         .route("/api/wallet/utxos", get(wallet_utxos))
         .route("/api/wallet/mining-summary", get(wallet_mining_summary))
@@ -2901,6 +2916,46 @@ async fn set_p2p_settings(
     Ok(Json(p2p_settings_view(&state)))
 }
 
+/// The pool shows miners' IP addresses, so it is read through the operator API only.
+async fn pool_status(State(state): State<ConsensusHttpState>) -> Json<PoolView> {
+    Json(state.pool.view())
+}
+
+async fn set_pool_settings(
+    State(state): State<ConsensusHttpState>,
+    Json(request): Json<PoolSettingsRequest>,
+) -> ApiResult<PoolView> {
+    if request.enabled
+        && state
+            .wallet
+            .read()
+            .expect("wallet state lock poisoned")
+            .public_key
+            .is_none()
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "create the node wallet first: the pool's share is paid to it",
+        ));
+    }
+    if request.port == state.p2p_runtime_addr.port() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "the pool port must differ from the P2P port",
+        ));
+    }
+    state
+        .pool
+        .set_preference(PoolPreference {
+            enabled: request.enabled,
+            port: request.port,
+            mode: request.mode,
+            fee_basis_points: request.fee_basis_points,
+        })
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
+    Ok(Json(state.pool.view()))
+}
+
 async fn set_heartbeat_mining(
     State(state): State<ConsensusHttpState>,
     Json(request): Json<HeartbeatMiningRequest>,
@@ -3841,6 +3896,7 @@ mod tests {
             p2p_runtime_addr: "127.0.0.1:9444".parse().unwrap(),
             p2p_command_line_override: false,
             p2p_advertisement: P2pAdvertisement::default(),
+            pool: PoolHandle::default(),
         };
         let response = router(state.clone())
             .oneshot(Request::get("/").body(Body::empty()).unwrap())
@@ -4031,6 +4087,7 @@ mod tests {
             p2p_runtime_addr: "127.0.0.1:9444".parse().unwrap(),
             p2p_command_line_override: false,
             p2p_advertisement: P2pAdvertisement::default(),
+            pool: PoolHandle::default(),
         };
         let body = serde_json::json!({
             "recipient": hex(&[91; 32]),
@@ -4100,7 +4157,7 @@ mod tests {
     #[tokio::test]
     async fn every_management_route_refuses_a_wrong_or_malformed_token() {
         const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-        const ROUTES: [&str; 13] = [
+        const ROUTES: [&str; 14] = [
             "/api/wallet",
             "/api/wallet/addresses",
             "/api/ledger-transactions",
@@ -4113,6 +4170,7 @@ mod tests {
             "/api/ledger-mining",
             "/api/peers",
             "/api/settings/p2p",
+            "/api/pool",
             "/api/hash-mining/heartbeat",
         ];
         let directory = tempfile::tempdir().unwrap();
@@ -4166,6 +4224,77 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(state.heartbeat_mining_workers.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn pool_settings_are_checked_saved_and_reported() {
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = management_state(&directory, Arc::new(Wallet::from_seed([42; 32])), TOKEN);
+        state.pool = PoolHandle::new(
+            PoolPreference::default(),
+            Some(consensus_local_state::pool_path(directory.path())),
+        );
+        let post = |state: &ConsensusHttpState, body: serde_json::Value| {
+            router(state.clone()).oneshot(json_request("/api/pool", body.to_string(), Some(TOKEN)))
+        };
+
+        for (body, status) in [
+            (
+                serde_json::json!({ "enabled": true, "port": 3333, "fee_basis_points": 10_001 }),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!({ "enabled": true, "port": 0, "fee_basis_points": 0 }),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!({ "enabled": true, "port": 9444, "fee_basis_points": 0 }),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(post(&state, body).await.unwrap().status(), status);
+        }
+        assert_eq!(
+            consensus_local_state::load_pool(directory.path()).unwrap(),
+            PoolPreference::default()
+        );
+
+        // Closed, so the test opens no port, but saved as given.
+        let response = post(
+            &state,
+            serde_json::json!({ "enabled": false, "port": 3334, "fee_basis_points": 150 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let view: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(view["port"], 3334);
+        assert_eq!(view["fee_basis_points"], 150);
+        assert_eq!(view["mode"], "solo");
+        assert_eq!(view["activation_height"], chain_params().stratum_pow_height);
+        assert_eq!(
+            consensus_local_state::load_pool(directory.path()).unwrap(),
+            PoolPreference {
+                enabled: false,
+                port: 3334,
+                mode: PoolMode::Solo,
+                fee_basis_points: 150,
+            }
+        );
+
+        // The fee goes to the node wallet, so there must be one.
+        state.wallet.write().unwrap().public_key = None;
+        let response = post(
+            &state,
+            serde_json::json!({ "enabled": true, "port": 3334, "fee_basis_points": 150 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]
@@ -4266,6 +4395,7 @@ mod tests {
             p2p_runtime_addr: "127.0.0.1:9444".parse().unwrap(),
             p2p_command_line_override: false,
             p2p_advertisement: P2pAdvertisement::default(),
+            pool: PoolHandle::default(),
         };
         let response = router(state.clone())
             .oneshot(local_json_request(
@@ -4377,6 +4507,7 @@ mod tests {
             p2p_runtime_addr: "127.0.0.1:9444".parse().unwrap(),
             p2p_command_line_override: false,
             p2p_advertisement: P2pAdvertisement::default(),
+            pool: PoolHandle::default(),
         };
         let phrase = format!("{} art", vec!["abandon"; 23].join(" "));
         let response = router(state)
@@ -4433,6 +4564,7 @@ mod tests {
             p2p_runtime_addr: "127.0.0.1:9444".parse().unwrap(),
             p2p_command_line_override: false,
             p2p_advertisement: P2pAdvertisement::default(),
+            pool: PoolHandle::default(),
         };
         for (origin, host) in [
             (Some("https://malicious.example"), "127.0.0.1:8080"),
@@ -6119,6 +6251,7 @@ mod tests {
             p2p_runtime_addr: "127.0.0.1:9444".parse().unwrap(),
             p2p_command_line_override: false,
             p2p_advertisement: P2pAdvertisement::default(),
+            pool: PoolHandle::default(),
         }
     }
 
