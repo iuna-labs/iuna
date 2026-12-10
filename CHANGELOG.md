@@ -5,6 +5,31 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.38] - 2026-12-10
+
+### Added
+
+- mine Heartbeats as 80-byte Stratum headers after activation
+- a Stratum v1 pool so mining hardware can mine Heartbeats
+- a Pool screen to open the Stratum port and follow its miners
+
+### Fixed
+
+- report pending HTLC locks and make the status height optional
+- address review findings in the Stratum pool and its payouts
+
+### Documentation
+
+- describe Stratum proof of work, reward splits and the mining pool
+
+### Tests
+
+- keep the outer repository's git variables out of the scratch repositories
+
+### Maintenance
+
+- activate Stratum proof of work at Heartbeat 49,700 on mainnet and 314 on testnet
+
 ## [0.6.37] - 2026-12-07
 
 ### Added
