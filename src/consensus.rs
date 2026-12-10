@@ -133,6 +133,10 @@ pub struct ChainParams {
     /// The first Ledger reference height (a candidate's `lottery_height`) at which version 4
     /// transactions, and with them spend conditions, are valid.
     pub transaction_v4_height: u64,
+    /// The first Heartbeat height whose block hash is the double SHA-256 of an 80-byte header in
+    /// Bitcoin's layout, so Stratum mining hardware can mine it, and whose header may split the
+    /// Heartbeat payout over several addresses.
+    pub stratum_pow_height: u64,
 }
 
 /// Mainnet started as the candidate network and kept its chain, and with it the wire identifier
@@ -147,6 +151,10 @@ pub const MAINNET: ChainParams = ChainParams {
     transaction_v4_height: 46_600,
     #[cfg(any(test, feature = "e2e"))]
     transaction_v4_height: 5,
+    #[cfg(not(any(test, feature = "e2e")))]
+    stratum_pow_height: 56_000,
+    #[cfg(any(test, feature = "e2e"))]
+    stratum_pow_height: 3,
     #[cfg(not(any(test, feature = "e2e")))]
     genesis_nonce: 44_762_545,
     #[cfg(not(any(test, feature = "e2e")))]
@@ -177,6 +185,10 @@ pub const TESTNET: ChainParams = ChainParams {
     transaction_v4_height: 100,
     #[cfg(any(test, feature = "e2e"))]
     transaction_v4_height: 5,
+    #[cfg(not(any(test, feature = "e2e")))]
+    stratum_pow_height: 17_000,
+    #[cfg(any(test, feature = "e2e"))]
+    stratum_pow_height: 3,
     #[cfg(not(any(test, feature = "e2e")))]
     genesis_nonce: 32_969_314,
     #[cfg(not(any(test, feature = "e2e")))]
@@ -812,7 +824,15 @@ impl Sidecar {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// One address's part of a Heartbeat payout, in basis points of its total. Whatever the shares of
+/// a header leave goes to its miner key, so a pool keeps its fee by naming only its miners.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RewardShare {
+    pub address: Address,
+    pub basis_points: u16,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HeartbeatHeader {
     pub protocol_version: u16,
     pub network: String,
@@ -826,11 +846,98 @@ pub struct HeartbeatHeader {
     pub candidate_hash: Option<Hash>,
     pub post_state_root: Hash,
     pub payout_commitment: Hash,
+    /// The version field of the 80-byte Stratum header; miners may roll any of its bits. Zero
+    /// before [`ChainParams::stratum_pow_height`].
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub block_version: u32,
+    /// Extranonce 1 and 2 of the Stratum coinbase, in that order. Zero before activation.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub extranonce: u64,
+    /// Addresses paid a part of the Heartbeat payout; empty pays it all to the miner key. Only
+    /// from activation on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reward_split: Vec<RewardShare>,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 impl HeartbeatHeader {
     pub fn hash(&self) -> Hash {
+        if self.uses_stratum_pow() {
+            let mut hash = sha256d(&self.stratum_header());
+            hash.reverse();
+            return hash;
+        }
         tagged_hash(b"IUNA-HEARTBEAT-v1", &self.canonical())
+    }
+
+    /// Whether this header is mined as an 80-byte Stratum header, see
+    /// [`ChainParams::stratum_pow_height`].
+    pub fn uses_stratum_pow(&self) -> bool {
+        self.height >= chain_params().stratum_pow_height
+    }
+
+    /// Every field the 80-byte header does not carry itself. The coinbase commits to it, so the
+    /// header's Merkle root covers the whole iuna header.
+    pub fn work_commitment(&self) -> Hash {
+        let mut out = Vec::new();
+        put_u16(&mut out, self.protocol_version);
+        put_bytes(&mut out, self.network.as_bytes());
+        put_u64(&mut out, self.height);
+        put_optional_hash(&mut out, self.parent);
+        out.extend_from_slice(&self.target);
+        out.extend_from_slice(&self.miner_public_key);
+        out.extend_from_slice(&self.tickets_root);
+        put_optional_hash(&mut out, self.candidate_hash);
+        out.extend_from_slice(&self.post_state_root);
+        out.extend_from_slice(&self.payout_commitment);
+        put_reward_split(&mut out, &self.reward_split);
+        tagged_hash(b"IUNA-HEARTBEAT-WORK-v1", &out)
+    }
+
+    /// The Stratum coinbase before and after its 8 extranonce bytes. It is shaped like a Bitcoin
+    /// coinbase, so mining firmware that decodes it for display finds the height where BIP34
+    /// puts it, and its single output is an empty `OP_RETURN`: payouts follow iuna's own rules.
+    pub fn coinbase_parts(&self) -> (Vec<u8>, Vec<u8>) {
+        let mut prefix = Vec::with_capacity(COINBASE_PREFIX_BYTES);
+        prefix.extend_from_slice(&1u32.to_le_bytes());
+        prefix.push(1);
+        prefix.extend_from_slice(&ZERO_HASH);
+        prefix.extend_from_slice(&u32::MAX.to_le_bytes());
+        prefix.push(COINBASE_SCRIPT_SIG_BYTES);
+        prefix.push(4);
+        prefix.extend_from_slice(&(self.height as u32).to_le_bytes());
+        prefix.push(32);
+        prefix.extend_from_slice(&self.work_commitment());
+        prefix.push(8);
+        let mut suffix = Vec::with_capacity(COINBASE_SUFFIX_BYTES);
+        suffix.extend_from_slice(&u32::MAX.to_le_bytes());
+        suffix.push(1);
+        suffix.extend_from_slice(&0u64.to_le_bytes());
+        suffix.push(1);
+        suffix.push(0x6a);
+        suffix.extend_from_slice(&0u32.to_le_bytes());
+        (prefix, suffix)
+    }
+
+    /// The 80-byte Stratum header: Bitcoin's layout, with the parent in Bitcoin's internal byte
+    /// order and the coinbase hash as the Merkle root.
+    pub fn stratum_header(&self) -> [u8; 80] {
+        let (prefix, suffix) = self.coinbase_parts();
+        stratum_header_from(
+            self.block_version,
+            &self.parent.unwrap_or(ZERO_HASH),
+            &coinbase_merkle_root(&prefix, self.extranonce, &suffix),
+            self.timestamp as u32,
+            compact_target(&self.target),
+            self.nonce as u32,
+        )
     }
 
     fn canonical(&self) -> Vec<u8> {
@@ -859,8 +966,183 @@ impl HeartbeatHeader {
         }
         out.extend_from_slice(&self.post_state_root);
         out.extend_from_slice(&self.payout_commitment);
+        // Before activation these fields must be empty and the encoding stays as it was, so the
+        // hashes of existing blocks do not change.
+        if self.uses_stratum_pow() {
+            put_u32(&mut out, self.block_version);
+            put_u64(&mut out, self.extranonce);
+            put_reward_split(&mut out, &self.reward_split);
+        }
         out
     }
+}
+
+/// Coinbase bytes before the extranonce: version, input count, null prevout, script length and
+/// the script's height and commitment pushes plus the extranonce push opcode.
+const COINBASE_PREFIX_BYTES: usize = 4 + 1 + 36 + 1 + 5 + 33 + 1;
+/// Sequence, output count, one empty `OP_RETURN` output and the lock time.
+const COINBASE_SUFFIX_BYTES: usize = 4 + 1 + 8 + 2 + 4;
+/// Height push (5 bytes), commitment push (33 bytes) and extranonce push (9 bytes).
+const COINBASE_SCRIPT_SIG_BYTES: u8 = 5 + 33 + 9;
+
+/// The block version this node's own templates start from: BIP9's top bits, which mining
+/// firmware expects. The bits it rolls are its own business.
+pub const STRATUM_BLOCK_VERSION: u32 = 0x2000_0000;
+/// Most addresses one header may split its Heartbeat payout over.
+pub const MAX_REWARD_SHARES: usize = 64;
+/// The whole payout in [`RewardShare::basis_points`].
+pub const REWARD_SHARE_DENOMINATOR: u16 = 10_000;
+
+pub fn sha256d(bytes: &[u8]) -> Hash {
+    Sha256::digest(Sha256::digest(bytes)).into()
+}
+
+/// The Merkle root of a block whose only transaction is this coinbase: its double SHA-256.
+pub fn coinbase_merkle_root(prefix: &[u8], extranonce: u64, suffix: &[u8]) -> Hash {
+    let mut hasher = Sha256::new();
+    hasher.update(prefix);
+    hasher.update(extranonce.to_be_bytes());
+    hasher.update(suffix);
+    Sha256::digest(hasher.finalize()).into()
+}
+
+/// Bitcoin's 80-byte header. `parent` is an iuna block hash, which is Bitcoin's display order, so
+/// it is reversed into the internal order the header holds.
+pub fn stratum_header_from(
+    version: u32,
+    parent: &Hash,
+    merkle_root: &Hash,
+    time: u32,
+    bits: u32,
+    nonce: u32,
+) -> [u8; 80] {
+    let mut header = [0; 80];
+    header[..4].copy_from_slice(&version.to_le_bytes());
+    let mut previous = *parent;
+    previous.reverse();
+    header[4..36].copy_from_slice(&previous);
+    header[36..68].copy_from_slice(merkle_root);
+    header[68..72].copy_from_slice(&time.to_le_bytes());
+    header[72..76].copy_from_slice(&bits.to_le_bytes());
+    header[76..].copy_from_slice(&nonce.to_le_bytes());
+    header
+}
+
+/// Bitcoin's compact `nBits` encoding of a target, as `GetCompact` computes it. It rounds down,
+/// so it only informs miners; blocks are checked against the exact target.
+pub fn compact_target(target: &Hash) -> u32 {
+    let Some(first) = target.iter().position(|byte| *byte != 0) else {
+        return 0;
+    };
+    let mut size = (32 - first) as u32;
+    let byte = |index: usize| target.get(index).copied().map_or(0, u32::from);
+    let mut mantissa = (byte(first) << 16) | (byte(first + 1) << 8) | byte(first + 2);
+    if mantissa & 0x0080_0000 != 0 {
+        mantissa >>= 8;
+        size += 1;
+    }
+    (size << 24) | mantissa
+}
+
+fn put_optional_hash(out: &mut Vec<u8>, hash: Option<Hash>) {
+    match hash {
+        Some(hash) => {
+            out.push(1);
+            out.extend_from_slice(&hash);
+        }
+        None => out.push(0),
+    }
+}
+
+fn put_reward_split(out: &mut Vec<u8>, shares: &[RewardShare]) {
+    put_u32(out, shares.len() as u32);
+    for share in shares {
+        out.extend_from_slice(&share.address);
+        put_u16(out, share.basis_points);
+    }
+}
+
+/// A reward split has one encoding: at most [`MAX_REWARD_SHARES`] strictly ascending addresses,
+/// none with zero basis points, together at most the whole payout.
+pub fn check_reward_split(shares: &[RewardShare]) -> Result<()> {
+    if shares.len() > MAX_REWARD_SHARES
+        || shares.iter().any(|share| share.basis_points == 0)
+        || shares
+            .windows(2)
+            .any(|pair| pair[0].address >= pair[1].address)
+        || shares
+            .iter()
+            .map(|share| u32::from(share.basis_points))
+            .sum::<u32>()
+            > u32::from(REWARD_SHARE_DENOMINATOR)
+    {
+        return Err(ConsensusError::Invalid("invalid reward split"));
+    }
+    Ok(())
+}
+
+/// The outputs of a Heartbeat payout of `total`: each share rounded down at its index, then what
+/// is left at the next index for the miner key. Without shares that is index 0, as before. Zero
+/// outputs are left out.
+pub fn heartbeat_payout_outputs(
+    miner: &PublicKey,
+    shares: &[RewardShare],
+    total: Amount,
+) -> Result<Vec<(u32, Output)>> {
+    let mut outputs = Vec::with_capacity(shares.len() + 1);
+    let mut remainder = total;
+    for (index, share) in shares.iter().enumerate() {
+        let value = u64::try_from(
+            u128::from(total) * u128::from(share.basis_points)
+                / u128::from(REWARD_SHARE_DENOMINATOR),
+        )
+        .map_err(|_| ConsensusError::Arithmetic)?;
+        remainder = remainder
+            .checked_sub(value)
+            .ok_or(ConsensusError::Arithmetic)?;
+        if value > 0 {
+            outputs.push((
+                index as u32,
+                Output {
+                    owner: share.address,
+                    value,
+                },
+            ));
+        }
+    }
+    if remainder > 0 {
+        outputs.push((
+            shares.len() as u32,
+            Output {
+                owner: address_from_public_key(miner),
+                value: remainder,
+            },
+        ));
+    }
+    Ok(outputs)
+}
+
+/// The fields that exist only in Stratum headers are empty before activation, and from then on
+/// fit their 32-bit header fields. Without this an old block would have other encodings with the
+/// same hash.
+fn check_header_encoding(header: &HeartbeatHeader) -> Result<()> {
+    if !header.uses_stratum_pow() {
+        if header.block_version != 0 || header.extranonce != 0 || !header.reward_split.is_empty() {
+            return Err(ConsensusError::Invalid(
+                "Stratum header fields before activation",
+            ));
+        }
+        return Ok(());
+    }
+    if header.parent.is_none()
+        || header.timestamp > u64::from(u32::MAX)
+        || header.nonce > u64::from(u32::MAX)
+    {
+        return Err(ConsensusError::Invalid(
+            "header field does not fit the Stratum header",
+        ));
+    }
+    check_reward_split(&header.reward_split)
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1947,6 +2229,7 @@ fn validate_genesis_for(
         || block.header.timestamp > now.saturating_add(MAX_FUTURE_TIME_SECS)
         || !block.tickets.is_empty()
         || block.sidecar.is_some()
+        || check_header_encoding(&block.header).is_err()
     {
         return Err(ConsensusError::Invalid("invalid genesis fields"));
     }
@@ -2025,6 +2308,7 @@ fn genesis_template(params: &ChainParams) -> Result<HeartbeatBlock> {
             candidate_hash: None,
             post_state_root: ZERO_HASH,
             payout_commitment,
+            ..HeartbeatHeader::default()
         },
         tickets: Vec::new(),
         sidecar: None,
@@ -2087,6 +2371,7 @@ pub fn search_genesis_nonce(params: &ChainParams, workers: usize) -> Result<(u64
 /// The one check that needs no chain state, so it can reject junk before anything expensive runs.
 /// Hashes are big-endian, so comparing bytes compares values.
 pub fn check_proof_of_work(header: &HeartbeatHeader) -> Result<()> {
+    check_header_encoding(header)?;
     if header.target > MAX_TARGET || header.hash() > header.target {
         return Err(ConsensusError::Invalid(
             "proof of work does not meet target",
@@ -2219,22 +2504,17 @@ pub fn mine_child_until_counted(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn mine_child_until_with_counter(
+/// A child of `parent` with every commitment filled in and nonce, extranonce and the rolled
+/// version bits still to search. A Stratum pool hands this out as work; the CPU miner searches it
+/// itself.
+pub fn child_template(
     parent: &ConsensusState,
     timestamp: u64,
     miner_public_key: PublicKey,
+    reward_split: Vec<RewardShare>,
     tickets: Vec<TicketTransaction>,
     sidecar: Option<Sidecar>,
-    workers: usize,
-    stop: &AtomicBool,
-    hashes: Option<&AtomicU64>,
-) -> Result<Option<(HeartbeatBlock, ConsensusState)>> {
-    if workers == 0 {
-        return Err(ConsensusError::Invalid(
-            "mining requires at least one worker",
-        ));
-    }
+) -> Result<HeartbeatBlock> {
     let height = next_height(parent.height)?;
     let ticket_ids = tickets
         .iter()
@@ -2254,16 +2534,50 @@ fn mine_child_until_with_counter(
             candidate_hash: sidecar.as_ref().map(|sidecar| sidecar.header.hash()),
             post_state_root: ZERO_HASH,
             payout_commitment: ZERO_HASH,
+            block_version: 0,
+            extranonce: 0,
+            reward_split,
         },
         tickets,
         sidecar,
     };
+    if block.header.uses_stratum_pow() {
+        block.header.block_version = STRATUM_BLOCK_VERSION;
+    }
+    check_header_encoding(&block.header)?;
     // Timestamp and all structural checks are deterministic. `timestamp` is also a safe `now`
     // value for locally constructed templates.
     validate_header_shell(parent, &block, timestamp)?;
     let (state, payouts) = transition(parent, &block)?;
     block.header.post_state_root = state.state_root();
     block.header.payout_commitment = tagged_hash(b"IUNA-PAYOUTS-v1", &payouts.canonical());
+    Ok(block)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mine_child_until_with_counter(
+    parent: &ConsensusState,
+    timestamp: u64,
+    miner_public_key: PublicKey,
+    tickets: Vec<TicketTransaction>,
+    sidecar: Option<Sidecar>,
+    workers: usize,
+    stop: &AtomicBool,
+    hashes: Option<&AtomicU64>,
+) -> Result<Option<(HeartbeatBlock, ConsensusState)>> {
+    if workers == 0 {
+        return Err(ConsensusError::Invalid(
+            "mining requires at least one worker",
+        ));
+    }
+    let mut block = child_template(
+        parent,
+        timestamp,
+        miner_public_key,
+        Vec::new(),
+        tickets,
+        sidecar,
+    )?;
     if !mine_nonce_with_workers(&mut block.header, workers, stop, hashes)? {
         return Ok(None);
     }
@@ -2283,8 +2597,7 @@ fn transition(
     credit_heartbeat_payout(
         &mut state,
         parent.tip,
-        block_height,
-        block.header.miner_public_key,
+        &block.header,
         block.sidecar.as_ref().map(|sidecar| sidecar.header.hash()),
         &payouts,
     )?;
@@ -2360,47 +2673,37 @@ fn mine_nonce_with_workers(
     hashes: Option<&AtomicU64>,
 ) -> Result<bool> {
     let template = header.clone();
-    let target = header.target;
     let found = Arc::new(AtomicBool::new(false));
     let result = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         for worker in 0..workers {
-            let mut candidate = template.clone();
+            let candidate = template.clone();
             let found = Arc::clone(&found);
+            let mut counter = HashCounter::new(hashes);
             handles.push(scope.spawn(move || {
-                let mut nonce = worker as u64;
-                let stride = workers as u64;
-                let mut unreported_hashes = 0_u64;
-                loop {
-                    if found.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
-                        if let Some(hashes) = hashes {
-                            hashes.fetch_add(unreported_hashes, Ordering::Relaxed);
-                        }
-                        return None;
-                    }
-                    candidate.nonce = nonce;
-                    unreported_hashes += 1;
-                    if candidate.hash() <= target {
-                        if let Some(hashes) = hashes {
-                            hashes.fetch_add(unreported_hashes, Ordering::Relaxed);
-                        }
-                        found.store(true, Ordering::Relaxed);
-                        return Some(candidate);
-                    }
-                    if unreported_hashes == 1_024 {
-                        if let Some(hashes) = hashes {
-                            hashes.fetch_add(unreported_hashes, Ordering::Relaxed);
-                        }
-                        unreported_hashes = 0;
-                    }
-                    let Some(next_nonce) = nonce.checked_add(stride) else {
-                        if let Some(hashes) = hashes {
-                            hashes.fetch_add(unreported_hashes, Ordering::Relaxed);
-                        }
-                        return None;
-                    };
-                    nonce = next_nonce;
+                let halt = || found.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed);
+                let mined = if candidate.uses_stratum_pow() {
+                    search_stratum(
+                        candidate,
+                        worker as u64,
+                        workers as u64,
+                        &halt,
+                        &mut counter,
+                    )
+                } else {
+                    search_legacy(
+                        candidate,
+                        worker as u64,
+                        workers as u64,
+                        &halt,
+                        &mut counter,
+                    )
+                };
+                counter.flush();
+                if mined.is_some() {
+                    found.store(true, Ordering::Relaxed);
                 }
+                mined
             }));
         }
         handles
@@ -2415,6 +2718,105 @@ fn mine_nonce_with_workers(
     };
     *header = mined;
     Ok(true)
+}
+
+/// Adds attempted hashes to the shared counter in batches, so workers do not contend on it.
+struct HashCounter<'a> {
+    shared: Option<&'a AtomicU64>,
+    unreported: u64,
+}
+
+impl<'a> HashCounter<'a> {
+    fn new(shared: Option<&'a AtomicU64>) -> Self {
+        Self {
+            shared,
+            unreported: 0,
+        }
+    }
+
+    fn add(&mut self) {
+        self.unreported += 1;
+        if self.unreported == 1_024 {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(shared) = self.shared {
+            shared.fetch_add(self.unreported, Ordering::Relaxed);
+        }
+        self.unreported = 0;
+    }
+}
+
+/// Worker `worker` of `stride` tries nonces `worker`, `worker + stride`, and so on.
+fn search_legacy(
+    mut candidate: HeartbeatHeader,
+    worker: u64,
+    stride: u64,
+    halt: &dyn Fn() -> bool,
+    counter: &mut HashCounter,
+) -> Option<HeartbeatHeader> {
+    let mut nonce = worker;
+    loop {
+        if halt() {
+            return None;
+        }
+        candidate.nonce = nonce;
+        counter.add();
+        if candidate.hash() <= candidate.target {
+            return Some(candidate);
+        }
+        nonce = nonce.checked_add(stride)?;
+    }
+}
+
+/// Worker `worker` of `stride` takes extranonces `worker`, `worker + stride`, and so on, and tries
+/// every 32-bit nonce under each. The first 64 header bytes stay fixed for one extranonce, so
+/// their SHA-256 state is computed once.
+fn search_stratum(
+    mut candidate: HeartbeatHeader,
+    worker: u64,
+    stride: u64,
+    halt: &dyn Fn() -> bool,
+    counter: &mut HashCounter,
+) -> Option<HeartbeatHeader> {
+    let (prefix, suffix) = candidate.coinbase_parts();
+    let bits = compact_target(&candidate.target);
+    let parent = candidate.parent.unwrap_or(ZERO_HASH);
+    let mut extranonce = worker;
+    loop {
+        let merkle_root = coinbase_merkle_root(&prefix, extranonce, &suffix);
+        let header = stratum_header_from(
+            candidate.block_version,
+            &parent,
+            &merkle_root,
+            candidate.timestamp as u32,
+            bits,
+            0,
+        );
+        let mut midstate = Sha256::new();
+        midstate.update(&header[..64]);
+        let mut tail = [0; 16];
+        tail.copy_from_slice(&header[64..]);
+        for nonce in 0..=u32::MAX {
+            if nonce % 1_024 == 0 && halt() {
+                return None;
+            }
+            tail[12..].copy_from_slice(&nonce.to_le_bytes());
+            let mut hasher = midstate.clone();
+            hasher.update(tail);
+            let mut hash: Hash = Sha256::digest(hasher.finalize()).into();
+            hash.reverse();
+            counter.add();
+            if hash <= candidate.target {
+                candidate.extranonce = extranonce;
+                candidate.nonce = u64::from(nonce);
+                return Some(candidate);
+            }
+        }
+        extranonce = extranonce.checked_add(stride)?;
+    }
 }
 
 fn validate_header_shell(parent: &ConsensusState, block: &HeartbeatBlock, now: u64) -> Result<()> {
@@ -2866,6 +3268,7 @@ pub fn heartbeat_payout_id(
     parent: Hash,
     height: u64,
     miner: PublicKey,
+    reward_split: &[RewardShare],
     candidate_hash: Option<Hash>,
     payouts: &PayoutBreakdown,
 ) -> Hash {
@@ -2875,6 +3278,10 @@ pub fn heartbeat_payout_id(
     preimage.extend_from_slice(&miner);
     preimage.extend_from_slice(&candidate_hash.unwrap_or(ZERO_HASH));
     preimage.extend_from_slice(&payouts.canonical());
+    // Only split payouts commit to their split, so earlier payout IDs stay what they were.
+    if !reward_split.is_empty() {
+        put_reward_split(&mut preimage, reward_split);
+    }
     tagged_hash(b"IUNA-HEARTBEAT-PAYOUT-v1", &preimage)
 }
 
@@ -2925,8 +3332,7 @@ fn credit_settlement_outputs(
 fn credit_heartbeat_payout(
     state: &mut ConsensusState,
     parent: Hash,
-    height: u64,
-    miner: PublicKey,
+    header: &HeartbeatHeader,
     candidate_hash: Option<Hash>,
     payouts: &PayoutBreakdown,
 ) -> Result<()> {
@@ -2934,22 +3340,24 @@ fn credit_heartbeat_payout(
     if total == 0 {
         return Ok(());
     }
-    let id = heartbeat_payout_id(parent, height, miner, candidate_hash, payouts);
-    if state
-        .utxos
-        .insert(
-            OutPoint {
-                transaction_id: id,
-                output_index: 0,
-            },
-            Output {
-                owner: address_from_public_key(&miner),
-                value: total,
-            },
-        )
-        .is_some()
+    let id = heartbeat_payout_id(
+        parent,
+        header.height,
+        header.miner_public_key,
+        &header.reward_split,
+        candidate_hash,
+        payouts,
+    );
+    for (output_index, output) in
+        heartbeat_payout_outputs(&header.miner_public_key, &header.reward_split, total)?
     {
-        return Err(ConsensusError::Invalid("duplicate Heartbeat payout ID"));
+        let point = OutPoint {
+            transaction_id: id,
+            output_index,
+        };
+        if state.utxos.insert(point, output).is_some() {
+            return Err(ConsensusError::Invalid("duplicate Heartbeat payout ID"));
+        }
     }
     Ok(())
 }
@@ -3643,11 +4051,11 @@ mod tests {
             ),
             (
                 "heartbeat payout id",
-                heartbeat_payout_id([42; 32], 43, [44; 32], Some([45; 32]), &payouts),
+                heartbeat_payout_id([42; 32], 43, [44; 32], &[], Some([45; 32]), &payouts),
             ),
             (
                 "heartbeat payout id without candidate",
-                heartbeat_payout_id([42; 32], 43, [44; 32], None, &payouts),
+                heartbeat_payout_id([42; 32], 43, [44; 32], &[], None, &payouts),
             ),
             ("merkle root of none", merkle_root(&[])),
             ("merkle root of one", merkle_root(&[a])),
@@ -4835,6 +5243,325 @@ mod tests {
         ticket
     }
 
+    fn from_hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_stratum_header_hashes_like_bitcoin_and_shows_in_display_order() {
+        // Bitcoin's genesis header, so the byte order matches what mining hardware computes.
+        let mut merkle_root = [0; 32];
+        merkle_root.copy_from_slice(&from_hex(
+            "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a",
+        ));
+        let header = stratum_header_from(
+            1,
+            &ZERO_HASH,
+            &merkle_root,
+            1_231_006_505,
+            0x1d00_ffff,
+            2_083_236_893,
+        );
+        assert_eq!(
+            header.to_vec(),
+            from_hex(
+                "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd\
+                 7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a29ab5f49ffff001d1dac2b7c"
+            )
+        );
+        let mut hash = sha256d(&header);
+        hash.reverse();
+        assert_eq!(
+            hash.to_vec(),
+            from_hex("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f")
+        );
+        // A parent hash goes in reversed, as Bitcoin stores `hashPrevBlock`.
+        let header = stratum_header_from(0, &hash, &ZERO_HASH, 0, 0, 0);
+        let mut previous = hash;
+        previous.reverse();
+        assert_eq!(header[4..36], previous);
+    }
+
+    #[test]
+    fn compact_targets_match_bitcoin_get_compact() {
+        let target = |hex: &str| -> Hash { from_hex(hex).try_into().unwrap() };
+        assert_eq!(
+            compact_target(&target(
+                "00000000ffff0000000000000000000000000000000000000000000000000000"
+            )),
+            0x1d00_ffff
+        );
+        // A mantissa with its top bit set would read as negative, so it moves one byte down.
+        assert_eq!(
+            compact_target(&target(
+                "0000000080000000000000000000000000000000000000000000000000000000"
+            )),
+            0x1d00_8000
+        );
+        assert_eq!(
+            compact_target(&target(
+                "0000000000000000000000000000000000000000000000000000000000001234"
+            )),
+            0x0212_3400
+        );
+        assert_eq!(compact_target(&ZERO_HASH), 0);
+        assert_eq!(compact_target(&[0xff; 32]), 0x2100_ffff);
+    }
+
+    #[test]
+    fn stratum_fields_are_refused_before_activation_and_bounded_after() {
+        let activation = chain_params().stratum_pow_height;
+        let before = HeartbeatHeader {
+            height: activation - 1,
+            parent: Some([1; 32]),
+            ..HeartbeatHeader::default()
+        };
+        assert_eq!(check_header_encoding(&before), Ok(()));
+        let share = RewardShare {
+            address: [3; 32],
+            basis_points: 1,
+        };
+        for header in [
+            HeartbeatHeader {
+                block_version: 1,
+                ..before.clone()
+            },
+            HeartbeatHeader {
+                extranonce: 1,
+                ..before.clone()
+            },
+            HeartbeatHeader {
+                reward_split: vec![share],
+                ..before.clone()
+            },
+        ] {
+            assert_eq!(
+                check_header_encoding(&header),
+                Err(ConsensusError::Invalid(
+                    "Stratum header fields before activation"
+                ))
+            );
+            // These fields are not hashed before activation, which is why they must be empty.
+            assert_eq!(header.hash(), before.hash());
+        }
+
+        let after = HeartbeatHeader {
+            height: activation,
+            block_version: u32::MAX,
+            extranonce: u64::MAX,
+            nonce: u64::from(u32::MAX),
+            timestamp: u64::from(u32::MAX),
+            reward_split: vec![share],
+            ..before.clone()
+        };
+        assert_eq!(check_header_encoding(&after), Ok(()));
+        for header in [
+            HeartbeatHeader {
+                nonce: 1 << 32,
+                ..after.clone()
+            },
+            HeartbeatHeader {
+                timestamp: 1 << 32,
+                ..after.clone()
+            },
+            HeartbeatHeader {
+                parent: None,
+                ..after.clone()
+            },
+        ] {
+            assert_eq!(
+                check_header_encoding(&header),
+                Err(ConsensusError::Invalid(
+                    "header field does not fit the Stratum header"
+                ))
+            );
+        }
+        // Every field changes the hash after activation: the header and coinbase hold them all.
+        let changed = [
+            HeartbeatHeader {
+                block_version: 7,
+                ..after.clone()
+            },
+            HeartbeatHeader {
+                extranonce: 7,
+                ..after.clone()
+            },
+            HeartbeatHeader {
+                reward_split: Vec::new(),
+                ..after.clone()
+            },
+            HeartbeatHeader {
+                miner_public_key: [9; 32],
+                ..after.clone()
+            },
+            HeartbeatHeader {
+                target: [9; 32],
+                ..after.clone()
+            },
+            HeartbeatHeader {
+                payout_commitment: [9; 32],
+                ..after.clone()
+            },
+        ];
+        for header in changed {
+            assert_ne!(header.hash(), after.hash());
+        }
+    }
+
+    #[test]
+    fn reward_splits_have_one_encoding_and_never_exceed_the_payout() {
+        let share = |address: u8, basis_points: u16| RewardShare {
+            address: [address; 32],
+            basis_points,
+        };
+        assert_eq!(check_reward_split(&[]), Ok(()));
+        assert_eq!(
+            check_reward_split(&[share(1, 4_000), share(2, 6_000)]),
+            Ok(())
+        );
+        let full = (0..MAX_REWARD_SHARES as u8)
+            .map(|address| share(address, 1))
+            .collect::<Vec<_>>();
+        assert_eq!(check_reward_split(&full), Ok(()));
+        let too_many = (0..=MAX_REWARD_SHARES as u8)
+            .map(|address| share(address, 1))
+            .collect::<Vec<_>>();
+        for invalid in [
+            vec![share(1, 0)],
+            vec![share(2, 1), share(1, 1)],
+            vec![share(1, 1), share(1, 1)],
+            vec![share(1, 5_000), share(2, 5_001)],
+            too_many,
+        ] {
+            assert_eq!(
+                check_reward_split(&invalid),
+                Err(ConsensusError::Invalid("invalid reward split"))
+            );
+        }
+
+        let miner = address_from_public_key(&[14; 32]);
+        assert_eq!(
+            heartbeat_payout_outputs(&[14; 32], &[], 10).unwrap(),
+            [(
+                0,
+                Output {
+                    owner: miner,
+                    value: 10
+                }
+            )]
+        );
+        // Shares round down; the miner key keeps the rest, and zero outputs are left out.
+        assert_eq!(
+            heartbeat_payout_outputs(&[14; 32], &[share(1, 3_333), share(2, 1)], 10).unwrap(),
+            [
+                (
+                    0,
+                    Output {
+                        owner: [1; 32],
+                        value: 3
+                    }
+                ),
+                (
+                    2,
+                    Output {
+                        owner: miner,
+                        value: 7
+                    }
+                ),
+            ]
+        );
+        assert_eq!(
+            heartbeat_payout_outputs(&[14; 32], &[share(1, 10_000)], u64::MAX).unwrap(),
+            [(
+                0,
+                Output {
+                    owner: [1; 32],
+                    value: u64::MAX
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn a_split_stratum_block_pays_its_shares_and_the_rest_to_the_miner_key() {
+        let minimum = minimum_ticket_budget(1, INITIAL_LEDGER_SUBSIDY).unwrap();
+        let (mut state, coins) = funded_genesis(&[minimum + 1_000]);
+        // Funded genesis stands in for a parent just below activation.
+        state.height = chain_params().stratum_pow_height - 1;
+        let ticket = signed_ticket(&coins, minimum, 1, None, 1);
+        let shares = vec![RewardShare {
+            address: [1; 32],
+            basis_points: 9_750,
+        }];
+        let timestamp = state.tip_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let mut block = child_template(
+            &state,
+            timestamp,
+            [14; 32],
+            shares.clone(),
+            vec![ticket],
+            None,
+        )
+        .unwrap();
+        assert!(block.header.uses_stratum_pow());
+        assert_eq!(block.header.block_version, STRATUM_BLOCK_VERSION);
+        let never = AtomicBool::new(false);
+        assert!(mine_nonce_with_workers(&mut block.header, 2, &never, None).unwrap());
+        assert!(block.hash() <= block.header.target);
+        let after = apply_block(&state, &block, timestamp).unwrap();
+
+        let payouts = block_payouts(&state, &block).unwrap();
+        let total = payouts.heartbeat_total().unwrap();
+        assert!(total > 0);
+        let id = heartbeat_payout_id(
+            state.tip,
+            block.header.height,
+            [14; 32],
+            &shares,
+            None,
+            &payouts,
+        );
+        let paid = |output_index| {
+            after
+                .utxos
+                .get(&OutPoint {
+                    transaction_id: id,
+                    output_index,
+                })
+                .cloned()
+        };
+        let share = total * 9_750 / 10_000;
+        assert_eq!(
+            paid(0),
+            Some(Output {
+                owner: [1; 32],
+                value: share
+            })
+        );
+        assert_eq!(
+            paid(1),
+            Some(Output {
+                owner: address_from_public_key(&[14; 32]),
+                value: total - share
+            })
+        );
+
+        // The split is part of the work: without it the header no longer meets its target, and
+        // even a block that did would commit to other payouts.
+        let mut stripped = block.clone();
+        stripped.header.reward_split.clear();
+        assert_ne!(stripped.hash(), block.hash());
+        let mut over = block.clone();
+        over.header.reward_split[0].basis_points = 10_001;
+        assert_eq!(
+            apply_block(&state, &over, timestamp),
+            Err(ConsensusError::Invalid("invalid reward split"))
+        );
+    }
+
     fn by_id<T>(mut items: Vec<T>, id: impl Fn(&T) -> Hash) -> Vec<T> {
         items.sort_by_key(|item| id(item));
         items
@@ -5287,6 +6014,7 @@ mod tests {
             candidate_hash: None,
             post_state_root: ZERO_HASH,
             payout_commitment: ZERO_HASH,
+            ..HeartbeatHeader::default()
         };
         (state, header, winner, younger_winner)
     }

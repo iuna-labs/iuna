@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     adapters::consensus_http::{block_detail_view, decode_hex_32, ledger_winner_public_key},
-    consensus::{Chain, Hash, address_from_public_key, block_payouts},
+    consensus::{Chain, Hash, address_from_public_key, block_payouts, heartbeat_payout_outputs},
 };
 
 const SCHEMA: &str = r#"
@@ -705,9 +705,18 @@ fn prepare_projection(transaction: &Transaction<'_>, chain: &Chain) -> Result<Pr
             .transpose()
             .with_context(|| format!("calculating rewards of Heartbeat {height}"))?
             .unwrap_or_default();
-        let heartbeat_reward = payouts
-            .heartbeat_total()
-            .context("Heartbeat reward overflow")?;
+        // What the miner key itself receives: a split pays the rest to other addresses.
+        let heartbeat_reward = heartbeat_payout_outputs(
+            &block.header.miner_public_key,
+            &block.header.reward_split,
+            payouts
+                .heartbeat_total()
+                .context("Heartbeat reward overflow")?,
+        )
+        .context("splitting the Heartbeat reward")?
+        .last()
+        .filter(|(index, _)| *index as usize == block.header.reward_split.len())
+        .map_or(0, |(_, output)| output.value);
         let ledger_reward = payouts
             .subsidy
             .checked_add(payouts.winner_fees)

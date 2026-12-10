@@ -886,8 +886,8 @@ BEGIN SELECT RAISE(FAIL, 'stored chain prefix was deleted'); END;
     fn densest_blocks() -> Vec<HeartbeatBlock> {
         use crate::consensus::{
             CandidateHeader, Condition, HeartbeatHeader, HtlcCondition, Input, KeyRef,
-            PROTOCOL_VERSION, Sidecar, TicketInput, TicketTransaction,
-            Transaction as LedgerTransaction, Witness,
+            MAX_REWARD_SHARES, PROTOCOL_VERSION, RewardShare, Sidecar, TicketInput,
+            TicketTransaction, Transaction as LedgerTransaction, Witness,
         };
 
         let outpoint = OutPoint {
@@ -932,6 +932,15 @@ BEGIN SELECT RAISE(FAIL, 'stored chain prefix was deleted'); END;
             candidate_hash: Some([0xff; 32]),
             post_state_root: [0xff; 32],
             payout_commitment: [0xff; 32],
+            block_version: u32::MAX,
+            extranonce: u64::MAX,
+            reward_split: vec![
+                RewardShare {
+                    address: [0xff; 32],
+                    basis_points: u16::MAX,
+                };
+                MAX_REWARD_SHARES
+            ],
         };
         let candidate_header = CandidateHeader {
             version: u16::MAX,

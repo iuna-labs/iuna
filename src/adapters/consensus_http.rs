@@ -51,10 +51,11 @@ use crate::{
         Address, Chain, Condition, ConsensusError, ConsensusState, GENESIS_MINER, GENESIS_REWARD,
         HEARTBEAT_TARGET_INTERVAL_SECS, Hash, HeartbeatBlock, HtlcCondition, KeyRef,
         LEDGER_TARGET_INTERVAL_HEARTBEATS, MAX_TARGET, MAX_TICKET_DURATION, OutPoint,
-        PayoutBreakdown, PublicKey, TicketTransaction, Transaction, Witness,
+        PayoutBreakdown, PublicKey, RewardShare, TicketTransaction, Transaction, Witness,
         address_from_public_key, block_payouts, chain_params, heartbeat_payout_id,
-        ledger_settlement_id, minimum_ticket_budget, sidecar_winner, split_transaction_fees,
-        subsidy, tagged_hash, ticket_fee, ticket_input_state, ticket_lifecycle_length,
+        heartbeat_payout_outputs, ledger_settlement_id, minimum_ticket_budget, sidecar_winner,
+        split_transaction_fees, subsidy, tagged_hash, ticket_fee, ticket_input_state,
+        ticket_lifecycle_length,
     },
 };
 
@@ -813,6 +814,15 @@ pub struct BlockDetailView {
     pub rewards: BlockRewardsView,
     pub tickets: Vec<TicketPurchaseView>,
     pub ledger: Option<LedgerBlockView>,
+    /// The addresses the header pays part of the Heartbeat payout, as a pool names its miners.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reward_split: Vec<RewardShareView>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RewardShareView {
+    pub address: String,
+    pub basis_points: u16,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -2047,15 +2057,40 @@ pub fn reward_breakdown(
             value,
         }
     };
+    let reward_split = detail
+        .reward_split
+        .iter()
+        .map(|share| {
+            Ok(RewardShare {
+                address: decode_hex_32(&share.address, "reward share address")?,
+                basis_points: share.basis_points,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     // Reward IDs commit to the parent. Without one (genesis) there are no reward amounts either.
     let heartbeat_outputs = match parent {
-        Some(parent) if heartbeat.total > 0 => vec![output(
-            "heartbeat_payout",
-            heartbeat_payout_id(parent, detail.height, miner, candidate, &payouts),
-            0,
-            &miner_address,
-            heartbeat.total,
-        )],
+        Some(parent) if heartbeat.total > 0 => {
+            let id = heartbeat_payout_id(
+                parent,
+                detail.height,
+                miner,
+                &reward_split,
+                candidate,
+                &payouts,
+            );
+            heartbeat_payout_outputs(&miner, &reward_split, heartbeat.total)?
+                .into_iter()
+                .map(|(index, paid)| {
+                    output(
+                        "heartbeat_payout",
+                        id,
+                        index,
+                        &Some(hex(&paid.owner)),
+                        paid.value,
+                    )
+                })
+                .collect()
+        }
         _ => Vec::new(),
     };
     let ledger_outputs = match (parent, candidate, detail.ledger.as_ref()) {
@@ -2226,6 +2261,15 @@ pub fn block_detail_view(
         rewards,
         tickets,
         ledger,
+        reward_split: block
+            .header
+            .reward_split
+            .iter()
+            .map(|share| RewardShareView {
+                address: hex(&share.address),
+                basis_points: share.basis_points,
+            })
+            .collect(),
     })
 }
 
