@@ -80,8 +80,10 @@ test('a deployment pushes its release tag even when the branch push fails', () =
   const { tmpdir } = require('node:os');
 
   const root = mkdtempSync(join(tmpdir(), 'iuna-push-'));
+  // A git hook runs this suite with GIT_INDEX_FILE, GIT_DIR and the like set for the outer
+  // repository; inherited, they would point the scratch repositories at its index.
   const env = {
-    ...process.env,
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
     GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
     GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
