@@ -229,6 +229,17 @@ window.iunaApp = function iunaApp() {
       window.addEventListener("keydown", (event) => this.handleKeydown(event));
       window.addEventListener("keyup", (event) => this.handleKeyup(event));
       window.addEventListener("blur", () => { this.shortcutKeyHeld = false; });
+      // An "i" popover sits in panels that clip their overflow, so it is fixed to the viewport and
+      // placed when it opens. Scrolling or resizing closes it rather than leave it behind.
+      document.addEventListener("toggle", (event) => {
+        if (event.target?.matches?.(".info-details[open]")) this.placeInfoPopover(event.target);
+      }, true);
+      const closeInfoPopovers = (event) => {
+        if (event?.target?.closest?.(".info-popover")) return;
+        document.querySelectorAll(".info-details[open]").forEach((details) => { details.open = false; });
+      };
+      window.addEventListener("scroll", closeInfoPopovers, true);
+      window.addEventListener("resize", closeInfoPopovers);
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) this.refresh(true).then(() => this.schedulePoll());
       });
@@ -254,6 +265,22 @@ window.iunaApp = function iunaApp() {
       if (this.showLogin) this.$nextTick(() => this.$refs.loginPassword?.focus());
       this.scheduleReleaseCheck();
       await this.quoteTicket(true);
+    },
+
+    // Below the "i" when it fits above the status bar, otherwise above it; always inside the window.
+    placeInfoPopover(details) {
+      const popover = details.querySelector(".info-popover");
+      const summary = details.querySelector("summary");
+      if (!popover || !summary) return;
+      const margin = 8;
+      const anchor = summary.getBoundingClientRect();
+      const box = popover.getBoundingClientRect();
+      const statusbar = document.querySelector(".statusbar")?.getBoundingClientRect().top ?? window.innerHeight;
+      const below = anchor.bottom + 6;
+      const top = below + box.height <= statusbar - margin ? below : Math.max(margin, anchor.top - 6 - box.height);
+      const left = Math.min(Math.max(margin, anchor.left - 12), window.innerWidth - box.width - margin);
+      popover.style.top = `${top}px`;
+      popover.style.left = `${Math.max(margin, left)}px`;
     },
 
     captureDesktopToken() {
