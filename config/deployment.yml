@@ -183,8 +183,10 @@ spec:
     sourceRange:
 ${IUNA_ADMIN_IP_ALLOWLIST_LOCAL}
 ---
-# The mainnet node's Stratum pool. The init container below copies this over /data/pool.json at
-# every start, so changes made through POST /api/pool last only until the next restart.
+# The mainnet node's Stratum pool, stratum.jhx.app, in FPPS mode: miners are paid per share from
+# the node wallet, which must be unlocked for payouts. What they are owed is kept in
+# /data/pool-ledger.json. The init container below copies this over /data/pool.json at every
+# start, so changes made through POST /api/pool last only until the next restart.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -192,7 +194,7 @@ metadata:
   namespace: iuna
 data:
   pool.json: |
-    { "enabled": true, "port": 3333, "mode": "solo", "fee_basis_points": 150 }
+    { "enabled": true, "port": 3333, "mode": "fpps", "fee_basis_points": 150, "payout_threshold": 100000000 }
 ---
 apiVersion: apps/v1
 kind: Deployment
