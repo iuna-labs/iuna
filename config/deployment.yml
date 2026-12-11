@@ -183,6 +183,17 @@ spec:
     sourceRange:
 ${IUNA_ADMIN_IP_ALLOWLIST_LOCAL}
 ---
+# The mainnet node's Stratum pool. The init container below copies this over /data/pool.json at
+# every start, so changes made through POST /api/pool last only until the next restart.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iuna-pool
+  namespace: iuna
+data:
+  pool.json: |
+    { "enabled": true, "port": 3333, "mode": "solo", "fee_basis_points": 150 }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -202,6 +213,17 @@ spec:
       labels:
         app: iuna-node
     spec:
+      initContainers:
+        - name: pool-config
+          image: ${IUNA_NODE_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["cp", "/config/pool.json", "/data/pool.json"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: pool-config
+              mountPath: /config
+              readOnly: true
       containers:
         - name: iuna-node
           image: ${IUNA_NODE_IMAGE}
@@ -227,6 +249,9 @@ spec:
               containerPort: 9444
             - name: wallet-api
               containerPort: 18662
+            # The Stratum pool from the iuna-pool ConfigMap.
+            - name: stratum
+              containerPort: 3333
           readinessProbe:
             tcpSocket:
               port: management
@@ -241,6 +266,9 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: ${IUNA_NODE_PVC}
+        - name: pool-config
+          configMap:
+            name: iuna-pool
 ---
 apiVersion: v1
 kind: Service
@@ -282,6 +310,9 @@ spec:
     - name: p2p
       port: 9444
       targetPort: 9444
+    - name: stratum
+      port: 3333
+      targetPort: 3333
 ---
 # The testnet seed: a second node next to the mainnet one, with its own chain on its own volume.
 # --genesis only resets the mainnet volume, never this one.
