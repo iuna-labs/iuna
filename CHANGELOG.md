@@ -5,6 +5,17 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.40] - 2026-12-11
+
+### Added
+
+- offer an available update at launch
+
+### Fixed
+
+- keep at most 500 Heartbeats loaded on the Chain screen
+- keep "i" popovers from being cut off by their panel
+
 ## [0.6.39] - 2026-12-11
 
 ### Added
