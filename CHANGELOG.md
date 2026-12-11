@@ -5,6 +5,16 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.39] - 2026-12-11
+
+### Added
+
+- show the full node error and offer to report it on GitHub
+
+### Maintenance
+
+- open the mainnet Stratum pool on port 3333
+
 ## [0.6.38] - 2026-12-10
 
 ### Added
