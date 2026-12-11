@@ -193,6 +193,8 @@ window.iunaApp = function iunaApp() {
     latestRelease: null,
     releaseCheckState: "idle",
     releaseCheckError: null,
+    // Set once this launch has offered an available update, or found there is none to offer.
+    startupUpdateOffered: false,
     desktopUpdateModalOpen: false,
     /** The network name the desktop app is restarting the node on, or null. */
     networkSwitching: null,
@@ -230,6 +232,9 @@ window.iunaApp = function iunaApp() {
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) this.refresh(true).then(() => this.schedulePoll());
       });
+      // The release check runs alongside the first refresh instead of after it: a slow node must
+      // not keep the update from being offered at launch.
+      this.checkLatestRelease().then(() => this.offerStartupUpdate());
       await this.refresh();
       // Polling and setup start before the ticket quote: a quote that hangs on a busy node must
       // not keep the startup screen without its Retry and Continue buttons.
@@ -247,7 +252,6 @@ window.iunaApp = function iunaApp() {
       });
       if (this.showSetup) this.$nextTick(() => this.$refs.setupModal?.focus());
       if (this.showLogin) this.$nextTick(() => this.$refs.loginPassword?.focus());
-      this.checkLatestRelease();
       this.scheduleReleaseCheck();
       await this.quoteTicket(true);
     },
@@ -644,6 +648,7 @@ window.iunaApp = function iunaApp() {
       const delay = this.startupWaiting() ? 3000 : Math.min(60_000, 5000 * 2 ** this.pollFailures);
       this.pollTimer = setTimeout(async () => {
         await this.refresh(true);
+        this.offerStartupUpdate();
         this.schedulePoll();
       }, delay);
     },
@@ -705,6 +710,25 @@ window.iunaApp = function iunaApp() {
       } catch (error) {
         this.releaseCheckError = error?.message || "Release check failed";
         this.releaseCheckState = "failed";
+      }
+    },
+
+    // At launch an available update is offered once: the desktop app opens its install dialog,
+    // a browser shows a message. It waits until the node has named its version and no other dialog
+    // (setup, login, startup) is open; each poll tries again until then.
+    offerStartupUpdate() {
+      if (this.startupUpdateOffered) return;
+      if (this.releaseCheckState === "failed") {
+        this.startupUpdateOffered = true;
+        return;
+      }
+      if (this.releaseCheckState !== "done" || !this.status.app_version || !this.shortcutsAvailable()) return;
+      this.startupUpdateOffered = true;
+      if (!this.updateAvailable()) return;
+      if (this.latestRelease.desktopReady === true && typeof window.__TAURI__?.core?.invoke === "function") {
+        this.desktopUpdateModalOpen = true;
+      } else {
+        this.notify(`iuna ${this.latestReleaseLabel()} is available. Click the version in the status bar to get it.`);
       }
     },
 

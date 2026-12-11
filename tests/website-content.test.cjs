@@ -377,6 +377,42 @@ test('node UI restores the signed desktop update flow', async () => {
   assert.match(html, /Install and restart/);
 });
 
+test('node UI offers an available update once at launch, after other dialogs', async () => {
+  const release = (version) => async () => ({ ok: true, json: async () => ({ version, url: 'https://getiuna.org/downloads/' }) });
+  const desktop = { location: { hash: '', pathname: '/', search: '' }, __TAURI__: { core: { invoke: async () => '0.5.0' } } };
+  vm.runInNewContext(content('www/assets/iuna-ui.js'), { window: desktop, fetch: release('0.5.0'), clearTimeout: () => {}, setTimeout: () => 1 });
+  const desk = desktop.iunaApp();
+  desk.notify = () => {};
+  desk.startupDismissed = true;
+  await desk.checkLatestRelease();
+  desk.offerStartupUpdate();
+  assert.equal(desk.desktopUpdateModalOpen, false, 'waits for the node to name its version');
+  desk.status = { app_version: '0.4.70' };
+  desk.showLogin = true;
+  desk.setupReady = true;
+  desk.offerStartupUpdate();
+  assert.equal(desk.desktopUpdateModalOpen, false, 'waits while the login dialog is open');
+  desk.showLogin = false;
+  desk.offerStartupUpdate();
+  assert.equal(desk.desktopUpdateModalOpen, true, 'the desktop app opens its install dialog');
+  desk.desktopUpdateModalOpen = false;
+  desk.offerStartupUpdate();
+  assert.equal(desk.desktopUpdateModalOpen, false, 'only once per launch');
+
+  const { app: browser, messages } = nodeApp({ fetch: release('0.5.0') });
+  browser.status = { app_version: '0.4.70' };
+  await browser.checkLatestRelease();
+  browser.offerStartupUpdate();
+  assert.match(messages.at(-1).message, /v0\.5\.0 is available/);
+
+  const { app: current, messages: none } = nodeApp({ fetch: release('0.4.70') });
+  current.status = { app_version: '0.4.70' };
+  await current.checkLatestRelease();
+  current.offerStartupUpdate();
+  assert.equal(none.length, 0, 'an up-to-date app says nothing');
+  assert.equal(current.startupUpdateOffered, true);
+});
+
 test('node UI preserves the product screens while using the canonical protocol', () => {
   const html = content('www/node.html');
   const controller = content('www/assets/iuna-ui.js');
