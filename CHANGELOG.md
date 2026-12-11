@@ -5,6 +5,16 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.41] - 2026-12-12
+
+### Added
+
+- offer FPPS next to solo
+
+### Maintenance
+
+- run the stratum.jhx.app pool in FPPS mode
+
 ## [0.6.40] - 2026-12-11
 
 ### Added
