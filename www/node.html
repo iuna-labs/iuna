@@ -399,7 +399,7 @@
     /* Chain */
     .chain-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
     .chain-toolbar .muted { font-size: 13.5px; }
-    .chain-row { display: flex; gap: 8px; overflow-x: auto; padding: 1px 1px 10px; scroll-snap-type: x proximity; }
+    .chain-row { display: flex; gap: 8px; overflow-x: auto; overflow-anchor: none; padding: 1px 1px 10px; scroll-snap-type: x proximity; }
     .chain-block { flex: 0 0 124px; min-height: 96px; display: grid; align-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; background: var(--panel-2); color: var(--text); text-align: left; scroll-snap-align: start; font-weight: 400; }
     button.chain-block { cursor: pointer; user-select: none; }
     button.chain-block:hover, button.chain-block:focus-visible { border-color: var(--line-strong); background: var(--panel-3); }
@@ -1011,7 +1011,7 @@
     /* Chain */
     .chain-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
     .chain-toolbar .muted { font-size: 12.5px; }
-    .chain-row { display: flex; gap: 8px; overflow-x: auto; padding: 1px 1px 10px; scroll-snap-type: x proximity; }
+    .chain-row { display: flex; gap: 8px; overflow-x: auto; overflow-anchor: none; padding: 1px 1px 10px; scroll-snap-type: x proximity; }
     .chain-block { flex: 0 0 124px; min-height: 96px; display: grid; align-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; background: var(--panel-2); color: var(--text); font-weight: 400; text-align: left; scroll-snap-align: start; }
     button.chain-block { cursor: pointer; user-select: none; }
     button.chain-block:hover, button.chain-block:focus-visible { border-color: var(--line-strong); background: var(--panel-3); }
@@ -1593,7 +1593,7 @@
                 </div>
               </div>
               <template x-for="(block, index) in heartbeats" :key="block.block_hash">
-                <div class="chain-slot">
+                <div class="chain-slot" :data-hash="block.block_hash">
                   <button type="button" class="chain-gap" x-show="railGap('heartbeat', index)" @click="loadRailGap('heartbeat', index)" :disabled="heartbeatPage.busy" :title="`Load the Heartbeats just below #${heartbeats[index - 1]?.height}`"><span>⋯</span><span x-text="railGapLabel('heartbeat', index)"></span><span class="chain-gap-action">Load</span></button>
                   <button class="chain-block" :class="{selected: blockSelected(block), 'new-block': block.block_hash === heartbeats[0]?.block_hash}" @click="selectBlock(block, 'heartbeat')" type="button" title="Open Heartbeat details">
                     <div class="chain-block-main">
@@ -1616,7 +1616,7 @@
                 </div>
               </div>
               <template x-for="(block, index) in ledgerBlocks" :key="block.block_hash">
-                <div class="chain-slot">
+                <div class="chain-slot" :data-hash="block.block_hash">
                   <button type="button" class="chain-gap" x-show="railGap('ledger', index)" @click="loadRailGap('ledger', index)" :disabled="heartbeatPage.busy"  title="Load the next older Ledger block"><span>⋯</span><span x-text="railGapLabel('ledger', index)"></span><span class="chain-gap-action">Load</span></button>
                   <button class="chain-block" :class="{selected: blockSelected(block), 'new-block': block.block_hash === ledgerBlocks[0]?.block_hash}" @click="selectBlock(block, 'ledger')" type="button" title="Open Ledger block details">
                     <div class="chain-block-main">

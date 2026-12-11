@@ -1656,6 +1656,42 @@ test('chain rails append older heartbeat pages and derive older Ledger blocks', 
   assert.equal(app.heartbeatPage.hasMore, true);
 });
 
+test('the chain rails keep a bounded number of Heartbeats around where the user loads', async () => {
+  const { app } = nodeApp();
+  const tip = 1_000_000;
+  const summary = (height) => ({ height, block_hash: `h${height}`, has_ledger_block: height % 10 === 3, ledger_blocks: Math.floor((height + 7) / 10) });
+  const page = (before, limit) => Array.from({ length: Math.max(0, Math.min(limit, before)) }, (_, index) => summary(before - 1 - index));
+  app.getJson = async (path) => page(Number(/before_height=(\d+)/.exec(path)[1]), Number(/limit=(\d+)/.exec(path)[1]));
+  app.status = { heartbeat_height: tip, ledger_blocks: summary(tip).ledger_blocks };
+  app.heartbeats = page(tip + 1, 100);
+  app.syncLedgerBlocks();
+
+  for (let scroll = 0; scroll < 12; scroll += 1) await app.loadMoreHeartbeats('heartbeat');
+  const heights = Array.from(app.heartbeats, (block) => Number(block.height));
+  assert.equal(heights.length, 500, 'scrolling far stays at the cap');
+  assert.deepEqual(heights.slice(0, 100), page(tip + 1, 100).map((block) => block.height), 'the newest page stays');
+  assert.equal(heights.at(-1), tip - 1299, 'the blocks just loaded stay');
+  assert.deepEqual(heights, [...heights].sort((left, right) => right - left), 'newest first');
+  const gapAt = app.heartbeats.findIndex((block, index) => app.railGap('heartbeat', index) > 0);
+  assert.equal(app.railGap('heartbeat', gapAt), 800, 'the dropped middle becomes a gap');
+  assert.equal(app.heartbeatPage.hasMore, true);
+
+  // At the cap a Ledger page still ends its loop once an older Ledger block shows.
+  const requests = [];
+  const getJson = app.getJson;
+  app.getJson = (path) => { requests.push(path); return getJson(path); };
+  await app.loadMoreHeartbeats('ledger');
+  assert.equal(requests.length, 1);
+
+  // Without a focus a poll drops the oldest blocks first.
+  app.heartbeatPage.focus = null;
+  app.heartbeats = [...page(tip + 2, 100), ...app.heartbeats.filter((block) => block.height < tip - 98)];
+  app.trimHeartbeats();
+  assert.equal(app.heartbeats.length, 500);
+  assert.equal(app.heartbeats[0].height, tip + 1);
+  assert.equal(app.heartbeats.at(-1).height, tip - 1398, 'the oldest block went');
+});
+
 test('a short Ledger rail auto-loads until horizontal scrolling is possible', async () => {
   const { app } = nodeApp();
   app.tab = 'chain';

@@ -2,6 +2,9 @@ const IUNA_DOWNLOADS_URL = "https://getiuna.org/downloads/";
 const IUNA_RELEASE_METADATA_URL = "https://getiuna.org/downloads/latest.json";
 const IUNA_RELEASE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 const IUNA_CHART_MAX_POINTS = 300;
+// The Chain rails render every loaded Heartbeat and re-render them on each poll, so the loaded
+// list stays at this many. What falls out becomes a gap on the rails that loads again on a click.
+const IUNA_CHAIN_MAX_LOADED = 500;
 // A node GET that has not answered by then is treated as failed.
 const IUNA_REQUEST_TIMEOUT_MS = 20_000;
 const iunaChartCaches = new WeakMap();
@@ -159,7 +162,8 @@ window.iunaApp = function iunaApp() {
       return "day";
     })(),
     chainView: "ledger",
-    heartbeatPage: { limit: 100, busy: false, hasMore: true },
+    // focus: the height the user last loaded around; trimming keeps the blocks nearest to it.
+    heartbeatPage: { limit: 100, busy: false, hasMore: true, focus: null },
     selectedTransaction: null,
     transactionModalTrigger: null,
     selectedBlock: null,
@@ -843,6 +847,7 @@ window.iunaApp = function iunaApp() {
             ? []
             : this.heartbeats.filter((block) => Number(block.height) < Number(oldestFreshHeight));
           this.heartbeats = [...heartbeats, ...olderLoaded];
+          this.trimHeartbeats();
           this.heartbeatPage.hasMore = this.heartbeats[this.heartbeats.length - 1]?.height > 0
             && heartbeats.length === this.heartbeatPage.limit;
         }
@@ -1632,7 +1637,8 @@ window.iunaApp = function iunaApp() {
     async loadMoreHeartbeats(chain = this.chainView) {
       if (this.heartbeatPage.busy || !this.heartbeatPage.hasMore || !this.heartbeats.length) return;
       this.heartbeatPage.busy = true;
-      const previousLedgerCount = this.ledgerBlocks.length;
+      // Compared by the oldest block, not the count: trimming may drop as many as a page adds.
+      const previousOldestLedger = this.ledgerBlocks[this.ledgerBlocks.length - 1]?.block_hash;
       try {
         do {
           const beforeHeight = Number(this.heartbeats[this.heartbeats.length - 1]?.height);
@@ -1644,12 +1650,12 @@ window.iunaApp = function iunaApp() {
           const known = new Set(this.heartbeats.map((block) => block.block_hash));
           const older = page.filter((block) => !known.has(block.block_hash));
           // Merged, not pushed: a window load may have replaced the list while this page loaded.
-          this.mergeHeartbeats(older);
+          this.mergeHeartbeats(older, page[page.length - 1]?.height);
           this.heartbeatPage.hasMore = page.length === this.heartbeatPage.limit
             && Number(page[page.length - 1]?.height) > 0;
           if (!page.length || !older.length) this.heartbeatPage.hasMore = false;
         } while (chain === "ledger"
-          && this.ledgerBlocks.length === previousLedgerCount
+          && this.ledgerBlocks[this.ledgerBlocks.length - 1]?.block_hash === previousOldestLedger
           && this.heartbeatPage.hasMore);
       } catch (error) {
         this.notify(error.message, "error");
@@ -2549,12 +2555,50 @@ window.iunaApp = function iunaApp() {
 
     // Puts rows into the loaded Heartbeats, newest first, one per height. Rows that were not
     // loaded next to each other leave a gap the rails show and can fill.
-    mergeHeartbeats(rows) {
+    // `focus` is the height the user is loading around, kept when the list is trimmed.
+    mergeHeartbeats(rows, focus) {
+      const restoreRail = this.chainRailAnchor();
       const byHeight = new Map(this.heartbeats.map((item) => [Number(item.height), item]));
       for (const row of rows) byHeight.set(Number(row.height), row);
       this.heartbeats = [...byHeight.values()].sort((left, right) => Number(right.height) - Number(left.height));
+      if (focus != null && Number.isFinite(Number(focus))) this.heartbeatPage.focus = Number(focus);
+      this.trimHeartbeats();
       this.heartbeatPage.hasMore = Number(this.heartbeats[this.heartbeats.length - 1]?.height) > 0;
       this.syncLedgerBlocks();
+      restoreRail();
+    },
+
+    // Keeps at most IUNA_CHAIN_MAX_LOADED Heartbeats: the newest page always, since the dashboard
+    // and the rails' heads read it, and of the rest those nearest the focus. Without a focus the
+    // oldest go first.
+    trimHeartbeats() {
+      if (this.heartbeats.length <= IUNA_CHAIN_MAX_LOADED) return;
+      const headCount = Math.min(this.heartbeatPage.limit, IUNA_CHAIN_MAX_LOADED);
+      const head = this.heartbeats.slice(0, headCount);
+      const focus = this.heartbeatPage.focus ?? Number(head[0]?.height);
+      const distance = (block) => Math.abs(Number(block.height) - focus);
+      const rest = this.heartbeats.slice(headCount)
+        .sort((left, right) => distance(left) - distance(right))
+        .slice(0, IUNA_CHAIN_MAX_LOADED - headCount)
+        .sort((left, right) => Number(right.height) - Number(left.height));
+      this.heartbeats = [...head, ...rest];
+    },
+
+    // Blocks dropped or added left of the view would move the visible rail. This notes the first
+    // visible block and returns a function that scrolls it back to where it was after the render.
+    chainRailAnchor() {
+      const rail = this.tab === "chain" ? this.$refs?.[`${this.chainView}Rail`] : null;
+      if (!rail?.getBoundingClientRect) return () => {};
+      const railLeft = rail.getBoundingClientRect().left;
+      const slot = [...rail.querySelectorAll(".chain-slot[data-hash]")]
+        .find((element) => element.getBoundingClientRect().right > railLeft);
+      if (!slot) return () => {};
+      const hash = slot.dataset.hash;
+      const offset = slot.getBoundingClientRect().left - railLeft;
+      return () => this.$nextTick(() => {
+        const moved = rail.querySelector(`.chain-slot[data-hash="${hash}"]`);
+        if (moved) rail.scrollLeft += moved.getBoundingClientRect().left - rail.getBoundingClientRect().left - offset;
+      });
     },
 
     // A block far from the loaded part of the chain gets one page around it, so the rail can show
@@ -2564,7 +2608,7 @@ window.iunaApp = function iunaApp() {
       const above = Math.floor(this.heartbeatPage.limit / 2);
       try {
         const page = await this.getJson(`/api/heartbeats?limit=${this.heartbeatPage.limit}&before_height=${Number(block.height) + above + 1}`);
-        this.mergeHeartbeats(page);
+        this.mergeHeartbeats(page, block.height);
         return page.find((item) => Number(item.height) === Number(block.height)) || block;
       } catch (error) {
         this.notify(error.message, "error");
@@ -2598,7 +2642,7 @@ window.iunaApp = function iunaApp() {
         if (chain === "ledger") {
           await this.loadHeartbeatWindow(await this.ledgerHeartbeat(Number(upper.ledger_height) - 1));
         } else {
-          this.mergeHeartbeats(await this.getJson(`/api/heartbeats?limit=${this.heartbeatPage.limit}&before_height=${Number(upper.height)}`));
+          this.mergeHeartbeats(await this.getJson(`/api/heartbeats?limit=${this.heartbeatPage.limit}&before_height=${Number(upper.height)}`), upper.height);
         }
       } catch (error) {
         this.notify(error.message, "error");
