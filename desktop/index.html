@@ -135,6 +135,57 @@
       display: none;
     }
 
+    .report {
+      width: 100%;
+      margin-top: 1rem;
+      display: grid;
+      gap: 0.75rem;
+    }
+
+    .report[hidden] {
+      display: none;
+    }
+
+    .report pre {
+      margin: 0;
+      max-height: 9rem;
+      overflow: auto;
+      border: 1px solid var(--error-line);
+      border-radius: 0.5rem;
+      padding: 0.6rem 0.75rem;
+      color: var(--error-text);
+      font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.75rem;
+      line-height: 1.5;
+      text-align: left;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+
+    .actions {
+      display: flex;
+      justify-content: center;
+      gap: 0.5rem;
+    }
+
+    .actions button {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 0.45rem 1rem;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+
+    .actions button:hover,
+    .actions button:focus-visible {
+      border-color: var(--accent);
+    }
+
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
@@ -160,9 +211,16 @@
         <path class="mark-loop" d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13"></path>
       </svg>
     </div>
-    <h1>Starting iuna</h1>
-    <p>The local node is starting. The management UI opens here when it is ready.</p>
+    <h1 id="title">Starting iuna</h1>
+    <p id="intro">The local node is starting. The management UI opens here when it is ready.</p>
     <div id="status" class="status">Waiting for http://127.0.0.1:8080</div>
+    <div id="report" class="report" hidden>
+      <pre id="error-text"></pre>
+      <div class="actions">
+        <button id="copy-error" type="button">Copy details</button>
+        <button id="report-error" type="button">Report on GitHub</button>
+      </div>
+    </div>
   </main>
   <script>
     const managementUrl = "http://127.0.0.1:8080/";
@@ -183,8 +241,72 @@
         statusEl.textContent = `Waiting for ${managementUrl} (${seconds} s)`;
         window.setTimeout(waitForNode, 300);
       } catch (error) {
-        statusEl.classList.add("error");
-        statusEl.textContent = `Could not start the local node: ${error}`;
+        showError(String(error));
+      }
+    }
+
+    const issuesUrl = "https://github.com/iuna-labs/iuna/issues/new";
+
+    async function showError(message) {
+      statusEl.classList.add("error");
+      statusEl.textContent = "Could not start the local node";
+      document.getElementById("title").textContent = "iuna could not start";
+      document.getElementById("intro").textContent =
+        "Restarting the app may help. If it keeps failing, report the error below.";
+      document.getElementById("error-text").textContent = message;
+      let version = "unknown";
+      try { version = await window.__TAURI__.app.getVersion(); } catch {}
+      const report = [
+        "**What happened**",
+        "The desktop app could not start its local node.",
+        "",
+        "**Error**",
+        "```",
+        message,
+        "```",
+        "",
+        "**Environment**",
+        `- iuna desktop: ${version}`,
+        `- Platform: ${navigator.userAgent}`,
+        "",
+        "**What happened before**",
+        "<!-- For example: updated the app, switched network, the computer crashed or ran out of disk space. -->",
+        "",
+      ].join("\n");
+      document.getElementById("copy-error").onclick = (event) => copyReport(event.currentTarget, report);
+      document.getElementById("report-error").onclick = () => {
+        const title = `Desktop node does not start: ${message.slice(0, 80)}`;
+        openExternal(`${issuesUrl}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(report)}`);
+      };
+      document.getElementById("report").hidden = false;
+    }
+
+    async function copyReport(button, report) {
+      try {
+        await navigator.clipboard.writeText(report);
+      } catch {
+        // Without clipboard access, copy the same report through a selected, off-screen field.
+        const field = document.createElement("textarea");
+        field.value = report;
+        field.setAttribute("readonly", "");
+        field.style.position = "fixed";
+        field.style.left = "-100vw";
+        document.body.append(field);
+        field.select();
+        const copied = document.execCommand("copy");
+        field.remove();
+        if (!copied) return;
+      }
+      button.textContent = "Copied";
+      window.setTimeout(() => { button.textContent = "Copy details"; }, 2000);
+    }
+
+    function openExternal(url) {
+      const open = window.__TAURI__?.shell?.open;
+      if (typeof open === "function") {
+        open(url).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
       }
     }
 

@@ -90,12 +90,25 @@ impl NodeLaunch {
                 }
             }
             CommandEvent::Stderr(line) => {
-                if let Self::Starting { error } = self
-                    && let Some(message) = String::from_utf8_lossy(line)
-                        .trim_end()
-                        .strip_prefix("Error: ")
-                {
+                let Self::Starting { error } = self else {
+                    return;
+                };
+                let line = String::from_utf8_lossy(line);
+                let line = line.trim_end();
+                if let Some(message) = line.strip_prefix("Error: ") {
                     *error = Some(message.to_owned());
+                } else if let Some(error) = error {
+                    // anyhow prints the causes below the error, one per line and numbered when
+                    // there are several; joined as `{:#}` would, the launcher shows the real cause.
+                    let cause = line.trim_start();
+                    let cause = cause
+                        .split_once(": ")
+                        .filter(|(index, _)| index.parse::<u32>().is_ok())
+                        .map_or(cause, |(_, cause)| cause);
+                    if !cause.is_empty() && cause != "Caused by:" {
+                        error.push_str(": ");
+                        error.push_str(cause);
+                    }
                 }
             }
             CommandEvent::Error(message) => *self = Self::Failed(message.clone()),
@@ -853,6 +866,47 @@ mod tests {
         );
         launch.observe(&stdout(NODE_READY_LINE));
         assert!(matches!(launch, NodeLaunch::Failed(_)));
+    }
+
+    #[test]
+    fn a_failed_launch_reports_every_cause_of_the_node_error() {
+        let mut launch = NodeLaunch::Starting { error: None };
+        launch.observe(&CommandEvent::Stderr(b"some earlier warning\n".to_vec()));
+        for line in [
+            "Error: loading chain\n",
+            "\n",
+            "Caused by:\n",
+            "    0: validating stored block 49712\n",
+            "    1: header: bad proof of work\n",
+        ] {
+            launch.observe(&CommandEvent::Stderr(line.as_bytes().to_vec()));
+        }
+        launch.observe(&terminated());
+        assert_eq!(
+            launch,
+            NodeLaunch::Failed(
+                "loading chain: validating stored block 49712: header: bad proof of work"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_single_cause_is_reported_without_an_index() {
+        let mut launch = NodeLaunch::Starting { error: None };
+        for line in [
+            "Error: loading chain",
+            "",
+            "Caused by:",
+            "    database is locked",
+        ] {
+            launch.observe(&CommandEvent::Stderr(line.as_bytes().to_vec()));
+        }
+        launch.observe(&terminated());
+        assert_eq!(
+            launch,
+            NodeLaunch::Failed("loading chain: database is locked".to_owned())
+        );
     }
 
     #[test]
