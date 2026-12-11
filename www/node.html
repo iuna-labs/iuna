@@ -1504,12 +1504,15 @@
 
       <section x-show="tab === 'pool'">
         <article class="panel mining-panel">
-          <div class="panel-head"><div class="title-with-pill"><h2>Stratum pool</h2><span class="pane-tag">Solo</span></div><label class="toggle-switch" :class="{active: poolForm.enabled}"><input type="checkbox" :checked="poolForm.enabled" @change="poolForm.enabled = $event.target.checked; savePool($event.target.checked)" :disabled="poolForm.busy || !browserCanManage() || !pool"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span x-text="poolForm.enabled ? 'Open' : 'Closed'"></span></label></div>
-          <p class="mining-intro">Open a Stratum port so mining hardware such as a Bitaxe can mine Heartbeats through this node. Each miner mines its own blocks: a block it finds pays its own address directly, less the fee below, which goes to this node's wallet.</p>
+          <div class="panel-head"><div class="title-with-pill"><h2>Stratum pool</h2><span class="pane-tag" x-text="poolModeLabel()">Solo</span></div><label class="toggle-switch" :class="{active: poolForm.enabled}"><input type="checkbox" :checked="poolForm.enabled" @change="poolForm.enabled = $event.target.checked; savePool($event.target.checked)" :disabled="poolForm.busy || !browserCanManage() || !pool"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span x-text="poolForm.enabled ? 'Open' : 'Closed'"></span></label></div>
+          <p class="mining-intro" x-show="pool?.mode !== 'fpps'">Open a Stratum port so mining hardware such as a Bitaxe can mine Heartbeats through this node. In solo mode each miner mines its own blocks: a block it finds pays its own address directly, less the fee below, which goes to this node's wallet.</p>
+          <p class="mining-intro" x-show="pool?.mode === 'fpps'">Open a Stratum port so mining hardware such as a Bitaxe can mine Heartbeats through this node. In FPPS mode every miner mines this node's blocks, which pay this node's wallet. Each accepted share earns its expected part of a block's Heartbeat payout, fees included, less the fee below, whether or not the pool finds the block. This node pays a miner from its wallet once it is owed the payout threshold, so the wallet must stay unlocked and hold enough to pay.</p>
           <div class="notice" x-show="pool && poolActivationPending()" x-text="poolActivationLabel()" style="margin-bottom:16px"></div>
           <form class="form-row" @submit.prevent="savePool()" x-show="browserCanManage()">
             <label>Port<input x-model.number="poolForm.port" @input="poolForm.dirty = true" type="number" min="1" max="65535" step="1" required></label>
+            <label>Mode<select x-model="poolForm.mode" @change="poolForm.dirty = true"><option value="solo">Solo</option><option value="fpps">FPPS</option></select></label>
             <label>Fee for this node (%)<input x-model="poolForm.feePercent" @input="poolForm.dirty = true" type="number" min="0" max="100" step="0.01" required></label>
+            <label x-show="poolForm.mode === 'fpps'">Payout threshold (IUNA)<input x-model="poolForm.threshold" @input="poolForm.dirty = true" inputmode="decimal" autocomplete="off" required></label>
             <button class="primary" type="submit" :disabled="poolForm.busy || !pool" x-text="poolForm.busy ? 'Saving…' : 'Save'"></button>
           </form>
           <div class="grid mining-stats">
@@ -1518,11 +1521,12 @@
             <div class="stat"><div class="stat-label title-with-pill">Pool hashrate <details class="info-details" @click.outside="$el.open = false"><summary aria-label="How is the pool hashrate estimated?">i</summary><div class="info-popover">Estimated from the accepted shares of the last ten minutes: a share of difficulty D stands for about D × 2<sup>32</sup> hashes.</div></details></div><div class="stat-value" x-text="hashrateLabel(pool?.hashrate)"></div></div>
             <div class="stat"><div class="stat-label">Network difficulty</div><div class="stat-value" x-text="shareDifficultyLabel(pool?.network_difficulty)"></div></div>
             <div class="stat"><div class="stat-label">Fee</div><div class="stat-value" x-text="poolFeeLabel()"></div></div>
+            <div class="stat" x-show="poolPaysPerShare()"><div class="stat-label">Owed to miners</div><div class="stat-value" x-text="`${amountLabel(pool?.owed)} IUNA`"></div></div>
             <div class="stat"><div class="stat-label">Blocks found</div><div class="stat-value" x-text="pool?.blocks.filter((block) => block.result === 'accepted').length ?? 0"></div></div>
           </div>
           <div class="notice pool-connect" style="margin-top:16px">
             <p>Set the miner's pool to <code x-text="poolUrl()"></code>.</p>
-            <p>User: the iuna address the miner's blocks should pay, optionally followed by a worker name, for example <code x-text="`${status.wallet_receive_address || '<your iuna address>'}.bitaxe`"></code>. Password: anything.</p>
+            <p>User: the iuna address the miner's <span x-text="pool?.mode === 'fpps' ? 'earnings' : 'blocks'"></span> should pay, optionally followed by a worker name, for example <code x-text="`${status.wallet_receive_address || '<your iuna address>'}.bitaxe`"></code>. Password: anything.</p>
             <p>The port must be reachable from the miner; on a router or firewall, open it to your local network only.</p>
           </div>
           <div class="mining-runtime" :class="{active: poolStateClass() === 'good'}" role="status"><span class="mining-runtime-dot" aria-hidden="true"></span><span x-text="pool?.error || pool?.work_error || (pool?.listening ? `Listening on ${pool.listening}` : (pool?.enabled ? 'Starting…' : 'The pool is closed'))"></span></div>
@@ -1534,10 +1538,21 @@
           </div>
           <div class="empty" x-show="!pool?.miners.length">No miners connected.</div>
         </article>
+        <article class="panel" x-show="poolPaysPerShare()">
+          <div class="panel-head"><h2>FPPS payouts</h2><span class="muted" x-text="`From ${amountLabel(pool?.payout_threshold)} IUNA, checked every minute`"></span></div>
+          <div class="notice" x-show="pool?.payout_error" x-text="pool?.payout_error" style="margin-bottom:16px"></div>
+          <div class="table-wrap" x-show="pool?.accounts?.length">
+            <table class="peer-table"><thead><tr><th>Address</th><th>Owed</th><th>Paid</th></tr></thead><tbody><template x-for="account in pool?.accounts || []" :key="account.address"><tr><td><code :title="account.address" x-text="contactName(account.address) || short(account.address)"></code></td><td x-text="`${amountLabel(account.unpaid)} IUNA`"></td><td x-text="`${amountLabel(account.paid)} IUNA`"></td></tr></template></tbody></table>
+          </div>
+          <div class="empty" x-show="!pool?.accounts?.length">No shares earned yet.</div>
+          <div class="table-wrap" x-show="pool?.payouts?.length" style="margin-top:16px">
+            <table class="peer-table"><thead><tr><th>Paid to</th><th>Amount</th><th>Transaction fee</th><th>Transaction</th><th>Status</th><th>Sent</th></tr></thead><tbody><template x-for="payout in pool?.payouts || []" :key="`${payout.transaction}:${payout.address}`"><tr><td><code :title="payout.address" x-text="contactName(payout.address) || short(payout.address)"></code></td><td x-text="`${amountLabel(payout.amount)} IUNA`"></td><td x-text="`${amountLabel(payout.fee)} IUNA`"></td><td><code :title="payout.transaction" x-text="short(payout.transaction)"></code></td><td x-text="poolPayoutStatusLabel(payout.status)"></td><td x-text="timeLabel(payout.paid_at)"></td></tr></template></tbody></table>
+          </div>
+        </article>
         <article class="panel">
           <div class="panel-head"><h2>Blocks found</h2><span class="muted">Since the node started</span></div>
           <div class="table-wrap" x-show="pool?.blocks.length">
-            <table class="peer-table"><thead><tr><th>Heartbeat</th><th>Hash</th><th>Worker</th><th>Paid to</th><th>Result</th><th>Found</th></tr></thead><tbody><template x-for="block in pool?.blocks || []" :key="block.block_hash"><tr><td><button type="button" class="link" @click="openHeartbeatHeight(block.height)" x-text="`#${block.height}`"></button></td><td><code :title="block.block_hash" x-text="short(block.block_hash)"></code></td><td x-text="block.worker || '-'"></td><td><code :title="block.address" x-text="contactName(block.address) || short(block.address)"></code></td><td x-text="poolBlockResultLabel(block.result)"></td><td x-text="timeLabel(block.found_at)"></td></tr></template></tbody></table>
+            <table class="peer-table"><thead><tr><th>Heartbeat</th><th>Hash</th><th>Worker</th><th>Miner</th><th>Result</th><th>Found</th></tr></thead><tbody><template x-for="block in pool?.blocks || []" :key="block.block_hash"><tr><td><button type="button" class="link" @click="openHeartbeatHeight(block.height)" x-text="`#${block.height}`"></button></td><td><code :title="block.block_hash" x-text="short(block.block_hash)"></code></td><td x-text="block.worker || '-'"></td><td><code :title="block.address" x-text="contactName(block.address) || short(block.address)"></code></td><td x-text="poolBlockResultLabel(block.result)"></td><td x-text="timeLabel(block.found_at)"></td></tr></template></tbody></table>
           </div>
           <div class="empty" x-show="!pool?.blocks.length">No blocks found by pool miners yet.</div>
         </article>

@@ -2515,6 +2515,26 @@ pub fn child_template(
     tickets: Vec<TicketTransaction>,
     sidecar: Option<Sidecar>,
 ) -> Result<HeartbeatBlock> {
+    child_template_with_payouts(
+        parent,
+        timestamp,
+        miner_public_key,
+        reward_split,
+        tickets,
+        sidecar,
+    )
+    .map(|(block, _)| block)
+}
+
+/// [`child_template`], with the payouts its header commits to.
+pub fn child_template_with_payouts(
+    parent: &ConsensusState,
+    timestamp: u64,
+    miner_public_key: PublicKey,
+    reward_split: Vec<RewardShare>,
+    tickets: Vec<TicketTransaction>,
+    sidecar: Option<Sidecar>,
+) -> Result<(HeartbeatBlock, PayoutBreakdown)> {
     let height = next_height(parent.height)?;
     let ticket_ids = tickets
         .iter()
@@ -2551,7 +2571,7 @@ pub fn child_template(
     let (state, payouts) = transition(parent, &block)?;
     block.header.post_state_root = state.state_root();
     block.header.payout_commitment = tagged_hash(b"IUNA-PAYOUTS-v1", &payouts.canonical());
-    Ok(block)
+    Ok((block, payouts))
 }
 
 #[allow(clippy::too_many_arguments)]

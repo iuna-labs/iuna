@@ -137,7 +137,7 @@ window.iunaApp = function iunaApp() {
     pool: null,
     poolError: false,
     // The fee is edited in percent and saved in basis points.
-    poolForm: { enabled: false, port: 3333, feePercent: "0", busy: false, dirty: false },
+    poolForm: { enabled: false, port: 3333, mode: "solo", feePercent: "0", threshold: "1", busy: false, dirty: false },
     heartbeats: [],
     ledgerBlocks: [],
     mempool: { ledger_transactions: [], mining_tickets: [] },
@@ -1053,7 +1053,9 @@ window.iunaApp = function iunaApp() {
       if (this.poolForm.busy || this.poolForm.dirty) return;
       this.poolForm.enabled = pool.enabled === true;
       this.poolForm.port = Number(pool.port);
+      this.poolForm.mode = pool.mode || "solo";
       this.poolForm.feePercent = String(Number(pool.fee_basis_points || 0) / 100);
+      this.poolForm.threshold = this.amountLabel(pool.payout_threshold ?? 100_000_000);
     },
 
     // Saves the form; `enabled` comes from the switch, which saves at once.
@@ -1076,13 +1078,26 @@ window.iunaApp = function iunaApp() {
         refuse("Pool fee must be between 0% and 100%, in steps of 0.01%");
         return;
       }
+      const mode = this.poolForm.mode === "fpps" ? "fpps" : "solo";
+      let threshold;
+      try {
+        threshold = this.parseAmount(this.poolForm.threshold, "Enter a payout threshold in IUNA");
+      } catch (error) {
+        refuse(error.message);
+        return;
+      }
+      if (threshold < 1_000_000) {
+        refuse("The payout threshold must be at least 0.01 IUNA");
+        return;
+      }
       this.poolForm.busy = true;
       try {
         const pool = await this.postJson("/api/pool", {
           enabled,
           port,
-          mode: this.pool?.mode || "solo",
+          mode,
           fee_basis_points: basisPoints,
+          payout_threshold: threshold,
         });
         this.poolForm.dirty = false;
         this.poolForm.busy = false;
@@ -1131,6 +1146,21 @@ window.iunaApp = function iunaApp() {
       const host = window.location.hostname;
       const local = !host || host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
       return `stratum+tcp://${local ? "<this computer's IP>" : host}:${this.pool?.port ?? this.poolForm.port}`;
+    },
+
+    poolModeLabel(mode = this.pool?.mode) {
+      return mode === "fpps" ? "FPPS" : "Solo";
+    },
+
+    // FPPS owes miners whatever they earned; the panel stays while anything is owed or was paid.
+    poolPaysPerShare() {
+      return this.pool?.mode === "fpps" || Boolean(this.pool?.accounts?.length);
+    },
+
+    poolPayoutStatusLabel(status) {
+      if (status === "confirmed") return "Confirmed";
+      if (status === "dropped") return "Dropped, owed again";
+      return "Pending";
     },
 
     poolFeeLabel(basisPoints = this.pool?.fee_basis_points) {

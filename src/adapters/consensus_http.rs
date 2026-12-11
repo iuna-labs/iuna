@@ -50,9 +50,9 @@ use crate::{
         },
     },
     consensus::{
-        Address, Chain, Condition, ConsensusError, ConsensusState, GENESIS_MINER, GENESIS_REWARD,
-        HEARTBEAT_TARGET_INTERVAL_SECS, Hash, HeartbeatBlock, HtlcCondition, KeyRef,
-        LEDGER_TARGET_INTERVAL_HEARTBEATS, MAX_TARGET, MAX_TICKET_DURATION, OutPoint,
+        Address, Amount, Chain, Condition, ConsensusError, ConsensusState, GENESIS_MINER,
+        GENESIS_REWARD, HEARTBEAT_TARGET_INTERVAL_SECS, Hash, HeartbeatBlock, HtlcCondition,
+        KeyRef, LEDGER_TARGET_INTERVAL_HEARTBEATS, MAX_TARGET, MAX_TICKET_DURATION, OutPoint,
         PayoutBreakdown, PublicKey, REWARD_SHARE_DENOMINATOR, RewardShare, TicketTransaction,
         Transaction, Witness, address_from_public_key, block_payouts, chain_params,
         heartbeat_payout_id, heartbeat_payout_outputs, ledger_settlement_id, minimum_ticket_budget,
@@ -166,6 +166,9 @@ pub struct PoolSettingsRequest {
     #[serde(default)]
     pub mode: PoolMode,
     pub fee_basis_points: u16,
+    /// Kept as it is when left out.
+    #[serde(default)]
+    pub payout_threshold: Option<Amount>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2990,6 +2993,9 @@ async fn set_pool_settings(
             port: request.port,
             mode: request.mode,
             fee_basis_points: request.fee_basis_points,
+            payout_threshold: request
+                .payout_threshold
+                .unwrap_or(state.pool.preference().payout_threshold),
         })
         .map_err(|error| api_error(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
     Ok(Json(state.pool.view()))
@@ -3661,7 +3667,7 @@ mod tests {
     use super::*;
     use crate::{
         adapters::consensus_store::ConsensusChainStore,
-        app::consensus_node::Node,
+        app::{consensus_node::Node, pool_policy::DEFAULT_PAYOUT_THRESHOLD},
         consensus::{PROTOCOL_VERSION, TrackedTicket, pinned_genesis},
     };
 
@@ -4350,6 +4356,16 @@ mod tests {
                 serde_json::json!({ "enabled": true, "port": 9444, "fee_basis_points": 0 }),
                 StatusCode::BAD_REQUEST,
             ),
+            (
+                serde_json::json!({
+                    "enabled": true,
+                    "port": 3333,
+                    "mode": "fpps",
+                    "fee_basis_points": 0,
+                    "payout_threshold": 999_999,
+                }),
+                StatusCode::BAD_REQUEST,
+            ),
         ] {
             assert_eq!(post(&state, body).await.unwrap().status(), status);
         }
@@ -4381,8 +4397,27 @@ mod tests {
                 port: 3334,
                 mode: PoolMode::Solo,
                 fee_basis_points: 150,
+                payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
             }
         );
+
+        // FPPS and its threshold are saved too; a later request without one keeps it.
+        for body in [
+            serde_json::json!({
+                "enabled": false, "port": 3334, "mode": "fpps", "fee_basis_points": 150,
+                "payout_threshold": 50_000_000,
+            }),
+            serde_json::json!({
+                "enabled": false, "port": 3334, "mode": "fpps", "fee_basis_points": 150,
+            }),
+        ] {
+            assert_eq!(post(&state, body).await.unwrap().status(), StatusCode::OK);
+            let saved = consensus_local_state::load_pool(directory.path()).unwrap();
+            assert_eq!(
+                (saved.mode, saved.payout_threshold),
+                (PoolMode::Fpps, 50_000_000)
+            );
+        }
 
         // The fee goes to the node wallet, so there must be one.
         state.wallet.write().unwrap().public_key = None;

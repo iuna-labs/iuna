@@ -11,13 +11,13 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::consensus::{
-    Address, CandidateHeader, Chain, ConsensusError, ConsensusState, Hash, HeartbeatBlock,
+    Address, Amount, CandidateHeader, Chain, ConsensusError, ConsensusState, Hash, HeartbeatBlock,
     InclusionWinners, MAX_HEARTBEAT_BLOCK_BYTES, MAX_LEDGER_SIDECAR_BYTES, OutPoint, Output,
     PROTOCOL_VERSION, PublicKey, RewardShare, Sidecar, TicketTransaction, Transaction, Winner,
-    Witness, address_from_public_key, child_template, inclusion_winners, merkle_root, mine_child,
-    mine_child_until, mine_child_until_counted, mine_child_with_workers, tracked_ticket_capacity,
-    validate_pending_candidate_with, validate_pending_ticket, validate_pending_tickets,
-    validate_pending_transaction, validate_pending_transactions_at,
+    Witness, address_from_public_key, child_template_with_payouts, inclusion_winners, merkle_root,
+    mine_child, mine_child_until, mine_child_until_counted, mine_child_with_workers,
+    tracked_ticket_capacity, validate_pending_candidate_with, validate_pending_ticket,
+    validate_pending_tickets, validate_pending_transaction, validate_pending_transactions_at,
 };
 
 /// Where an HTLC output stands, as swap software needs to know it. A claim reveals its preimage,
@@ -224,14 +224,15 @@ impl PreparedHeartbeat {
     }
 
     /// Work for a Stratum miner: every commitment filled in, paying `reward_split` and the rest
-    /// to `miner_public_key`. The miner searches nonce, extranonce and version bits.
+    /// to `miner_public_key`. The miner searches nonce, extranonce and version bits. Also returns
+    /// the block's whole Heartbeat payout, which the split divides.
     pub fn template(
         &self,
         timestamp: u64,
         miner_public_key: PublicKey,
         reward_split: Vec<RewardShare>,
-    ) -> Result<HeartbeatBlock> {
-        child_template(
+    ) -> Result<(HeartbeatBlock, Amount)> {
+        let (block, payouts) = child_template_with_payouts(
             &self.parent,
             timestamp,
             miner_public_key,
@@ -239,7 +240,11 @@ impl PreparedHeartbeat {
             self.tickets.clone(),
             self.sidecar.clone(),
         )
-        .context("building Heartbeat template")
+        .context("building Heartbeat template")?;
+        let payout = payouts
+            .heartbeat_total()
+            .context("adding up the Heartbeat payout")?;
+        Ok((block, payout))
     }
 
     /// Search for a nonce until one is found (`Some`) or `stop` is set (`None`).

@@ -1,5 +1,6 @@
 //! Small JSON files in the data directory for node-local state that is not consensus data:
-//! the pending mempool and the operator's mining, P2P and pool preferences.
+//! the pending mempool, the operator's mining, P2P and pool preferences, and what the pool owes
+//! its FPPS miners.
 
 use std::{
     fs,
@@ -15,10 +16,12 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    app::pool_policy::{PoolMode, default_stratum_port},
+    app::pool_policy::{
+        DEFAULT_PAYOUT_THRESHOLD, MIN_PAYOUT_THRESHOLD, PoolLedger, PoolMode, default_stratum_port,
+    },
     consensus::{
-        ChainParams, REWARD_SHARE_DENOMINATOR, Sidecar, TicketTransaction, Transaction,
-        chain_params,
+        Amount, ChainParams, REWARD_SHARE_DENOMINATOR, Sidecar, TicketTransaction, Transaction,
+        UNITS_PER_IUNA, chain_params,
     },
 };
 
@@ -26,6 +29,8 @@ use crate::{
 const MAX_MEMPOOL_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PREFERENCE_FILE_BYTES: u64 = 4 * 1024;
 const MAX_LEGACY_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
+/// Every address that ever earned a share has an account, so this allows for many.
+const MAX_POOL_LEDGER_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const INSTANCE_ID_BYTES: usize = 16;
 static MINING_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static P2P_WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -84,6 +89,13 @@ pub struct PoolPreference {
     pub mode: PoolMode,
     /// The node's share of each pool block's Heartbeat payout, in basis points; 0 keeps nothing.
     pub fee_basis_points: u16,
+    /// FPPS pays a miner once it is owed this many units.
+    #[serde(default = "default_payout_threshold")]
+    pub payout_threshold: Amount,
+}
+
+fn default_payout_threshold() -> Amount {
+    DEFAULT_PAYOUT_THRESHOLD
 }
 
 impl Default for PoolPreference {
@@ -100,6 +112,7 @@ impl PoolPreference {
             port: default_stratum_port(params.network),
             mode: PoolMode::Solo,
             fee_basis_points: 0,
+            payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
         }
     }
 
@@ -109,6 +122,12 @@ impl PoolPreference {
         }
         if self.fee_basis_points > REWARD_SHARE_DENOMINATOR {
             anyhow::bail!("pool fee must be between 0% and 100%");
+        }
+        if self.payout_threshold < MIN_PAYOUT_THRESHOLD {
+            anyhow::bail!(
+                "pool payout threshold must be at least {} IUNA",
+                MIN_PAYOUT_THRESHOLD as f64 / UNITS_PER_IUNA as f64
+            );
         }
         Ok(self)
     }
@@ -128,6 +147,19 @@ pub fn save_pool(path: &Path, preference: &PoolPreference) -> Result<()> {
         .lock()
         .map_err(|_| anyhow::anyhow!("pool preference lock poisoned"))?;
     write_json(path, &preference.validate()?)
+}
+
+/// Lives next to `pool.json`, which is how the pool knows the data directory.
+pub fn pool_ledger_path(pool_path: &Path) -> PathBuf {
+    pool_path.with_file_name("pool-ledger.json")
+}
+
+pub fn load_pool_ledger(path: &Path) -> Result<PoolLedger> {
+    Ok(read_json(path, MAX_POOL_LEDGER_FILE_BYTES)?.unwrap_or_default())
+}
+
+pub fn save_pool_ledger(path: &Path, ledger: &PoolLedger) -> Result<()> {
+    write_json(path, ledger)
 }
 
 pub fn mempool_path(data_dir: &Path) -> PathBuf {

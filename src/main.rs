@@ -29,7 +29,7 @@ use iuna::{
             AdmittedListener, MAX_OPERATOR_HTTP_CONNECTIONS, MAX_PUBLIC_HTTP_CONNECTIONS,
             raise_open_file_limit,
         },
-        stratum_pool::{PayoutKey, PoolHandle, run_pool},
+        stratum_pool::{PayoutKey, PayoutWallet, PoolHandle, run_pool},
     },
     app::{
         consensus_node::Node,
@@ -351,10 +351,20 @@ async fn main() -> Result<()> {
             .expect("wallet state lock poisoned")
             .public_key
     });
+    let pool_wallet = Arc::clone(&wallet_state);
+    let payout_wallet: PayoutWallet = Arc::new(move || {
+        pool_wallet
+            .read()
+            .expect("wallet state lock poisoned")
+            .unlocked
+            .clone()
+    });
+    let pool_ledger = pool.clone();
     let pool_task = tokio::spawn(run_pool(
         pool.clone(),
         Arc::clone(&node),
         payout_key,
+        payout_wallet,
         Some(relay.clone()),
     ));
     let http_state = ConsensusHttpState {
@@ -407,6 +417,8 @@ async fn main() -> Result<()> {
     let _ = ledger_mining_task.await;
     pool_task.abort();
     let _ = pool_task.await;
+    // Credit earned since the last periodic save would otherwise be lost.
+    pool_ledger.save();
     // Peers stop first, so nothing they relay changes the mempool after its final save. Not
     // aborted: a save already running finishes first, so it cannot land after the final one.
     network.shutdown().await;

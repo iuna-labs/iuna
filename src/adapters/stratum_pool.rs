@@ -1,8 +1,9 @@
 //! The node's mining pool: a Stratum v1 server, so mining hardware such as a Bitaxe can mine
 //! Heartbeats. Work comes from the node's own block templates. Each block pays through its
 //! header's reward split as the pool mode decides, and the node's fee is what the split leaves for
-//! the node's own key. Nothing here is consensus: a share is only this pool's bookkeeping, and a
-//! block a miner finds is checked by the node like any other.
+//! the node's own key. In FPPS mode the split leaves everything to the node, and the pool credits
+//! every share and pays its miners from the node wallet. Nothing here is consensus: a share is
+//! only this pool's bookkeeping, and a block a miner finds is checked by the node like any other.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -10,7 +11,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex as StdMutex, RwLock,
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -29,10 +30,14 @@ use crate::{
     adapters::{
         consensus_local_state::{self, PoolPreference},
         consensus_network::{ConsensusRelay, SharedConsensusNode},
+        consensus_store::ConsensusChainStore,
     },
-    app::consensus_node::PreparedHeartbeat,
-    app::pool_policy::{PoolMode, parse_worker},
-    consensus::{Address, Hash, HeartbeatBlock, PublicKey, chain_params},
+    app::consensus_node::{Node, PreparedHeartbeat, minimum_relay_fee},
+    app::pool_policy::{
+        PAYOUT_CONFIRMATIONS, PoolLedger, PoolMode, PoolPayout, parse_worker, share_credit,
+    },
+    app::wallet_commands::{Wallet, max_transaction_inputs, transaction_size},
+    consensus::{Address, Amount, Hash, HeartbeatBlock, Output, PublicKey, chain_params},
 };
 
 /// BIP320's general-purpose version bits, the ones a miner may roll.
@@ -73,10 +78,21 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_JOBS_PER_CONNECTION: usize = 16;
 const MAX_FOUND_BLOCKS: usize = 50;
 const MAX_USER_AGENT_CHARS: usize = 64;
+/// FPPS credit is saved this often while shares come in; a crash loses at most this much.
+const LEDGER_SAVE: Duration = Duration::from_secs(10);
+/// And owed miners are paid this often.
+const PAYOUT_INTERVAL: Duration = Duration::from_secs(60);
+/// Miners one payout transaction pays at most; the rest wait for the next round.
+const MAX_PAYOUT_RECIPIENTS: usize = 64;
+/// The FPPS accounts the operator sees, most owed first.
+const MAX_ACCOUNT_VIEWS: usize = 100;
 
 /// The node key that receives what a reward split leaves: the node wallet's, which exists even
 /// while the wallet is locked.
 pub type PayoutKey = Arc<dyn Fn() -> Option<PublicKey> + Send + Sync>;
+
+/// The node wallet while it is unlocked, which FPPS pays its miners from.
+pub type PayoutWallet = Arc<dyn Fn() -> Option<Arc<Wallet>> + Send + Sync>;
 
 /// The pool's settings, live status and statistics, shared with the HTTP API.
 #[derive(Clone)]
@@ -94,6 +110,13 @@ struct PoolShared {
     blocks: StdMutex<VecDeque<FoundBlockView>>,
     /// The network difficulty of the current work, for the operator.
     network_difficulty: StdMutex<Option<f64>>,
+    /// What FPPS miners earned and were paid, saved next to the preference.
+    ledger: StdMutex<PoolLedger>,
+    ledger_path: Option<PathBuf>,
+    /// Credit came in since the ledger was last saved.
+    ledger_dirty: AtomicBool,
+    /// Why the last payout round could not pay everyone it owed.
+    payout_error: StdMutex<Option<String>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -148,6 +171,7 @@ pub struct PoolView {
     pub port: u16,
     pub mode: PoolMode,
     pub fee_basis_points: u16,
+    pub payout_threshold: Amount,
     pub listening: Option<String>,
     pub error: Option<String>,
     pub work_error: Option<String>,
@@ -156,6 +180,21 @@ pub struct PoolView {
     pub hashrate: f64,
     pub miners: Vec<MinerView>,
     pub blocks: Vec<FoundBlockView>,
+    /// What the pool owes its FPPS miners together, in units.
+    pub owed: Amount,
+    /// The FPPS accounts, most owed first.
+    pub accounts: Vec<AccountView>,
+    /// The latest FPPS payouts, newest first.
+    pub payouts: Vec<PoolPayout>,
+    pub payout_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AccountView {
+    pub address: String,
+    /// Owed, in units; fractions of a unit stay owed until they add up.
+    pub unpaid: Amount,
+    pub paid: Amount,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -196,6 +235,24 @@ impl Default for PoolHandle {
 
 impl PoolHandle {
     pub fn new(preference: PoolPreference, preference_path: Option<PathBuf>) -> Self {
+        let ledger_path = preference_path
+            .as_deref()
+            .map(consensus_local_state::pool_ledger_path);
+        let ledger = ledger_path
+            .as_deref()
+            .map(|path| {
+                consensus_local_state::load_pool_ledger(path).unwrap_or_else(|error| {
+                    // Starting over would forget what miners are owed, so the file is kept aside.
+                    let kept = path.with_extension("json.unreadable");
+                    eprintln!(
+                        "mining pool: {error:#}; kept as {} and starting a new ledger",
+                        kept.display()
+                    );
+                    let _ = std::fs::rename(path, kept);
+                    PoolLedger::default()
+                })
+            })
+            .unwrap_or_default();
         Self {
             shared: Arc::new(PoolShared {
                 preference: RwLock::new(preference),
@@ -205,6 +262,10 @@ impl PoolHandle {
                 miners: StdMutex::default(),
                 blocks: StdMutex::default(),
                 network_difficulty: StdMutex::default(),
+                ledger: StdMutex::new(ledger),
+                ledger_path,
+                ledger_dirty: AtomicBool::new(false),
+                payout_error: StdMutex::default(),
             }),
         }
     }
@@ -217,8 +278,8 @@ impl PoolHandle {
             .expect("pool preference lock poisoned")
     }
 
-    /// Saves and applies new settings. A new port or switch rebinds the listener and drops its
-    /// miners, which reconnect; a new fee applies from the next template.
+    /// Saves and applies new settings. A new port, switch or mode rebinds the listener and drops
+    /// its miners, which reconnect; a new fee applies from the next template.
     pub fn set_preference(&self, preference: PoolPreference) -> Result<()> {
         let preference = preference.validate()?;
         if let Some(path) = &self.shared.preference_path {
@@ -238,6 +299,23 @@ impl PoolHandle {
     pub fn view(&self) -> PoolView {
         let preference = self.preference();
         let status = self.status();
+        let ledger = self.ledger().clone();
+        let mut accounts = ledger
+            .accounts
+            .iter()
+            .map(|(address, account)| AccountView {
+                address: address.clone(),
+                unpaid: account.unpaid(),
+                paid: account.paid,
+            })
+            .collect::<Vec<_>>();
+        accounts.sort_by(|left, right| {
+            right
+                .unpaid
+                .cmp(&left.unpaid)
+                .then_with(|| right.paid.cmp(&left.paid))
+        });
+        accounts.truncate(MAX_ACCOUNT_VIEWS);
         let now = Instant::now();
         let miners = self
             .shared
@@ -266,6 +344,7 @@ impl PoolHandle {
             port: preference.port,
             mode: preference.mode,
             fee_basis_points: preference.fee_basis_points,
+            payout_threshold: preference.payout_threshold,
             listening: status.listening.map(|address| address.to_string()),
             error: status.error,
             work_error: status.work_error,
@@ -288,6 +367,15 @@ impl PoolHandle {
                 .rev()
                 .cloned()
                 .collect(),
+            owed: ledger.owed(),
+            accounts,
+            payouts: ledger.payouts.iter().rev().cloned().collect(),
+            payout_error: self
+                .shared
+                .payout_error
+                .lock()
+                .expect("pool payout error lock poisoned")
+                .clone(),
         }
     }
 
@@ -321,6 +409,50 @@ impl PoolHandle {
         }
     }
 
+    fn ledger(&self) -> std::sync::MutexGuard<'_, PoolLedger> {
+        self.shared
+            .ledger
+            .lock()
+            .expect("pool ledger lock poisoned")
+    }
+
+    fn credit(&self, address: &Address, credit: u128) {
+        if credit == 0 {
+            return;
+        }
+        self.ledger().credit(address, credit);
+        self.shared.ledger_dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Saves the FPPS ledger now, as when the node stops.
+    pub fn save(&self) {
+        self.save_ledger(true);
+    }
+
+    /// Writes the ledger when it changed, or always when `force`, as after a payout.
+    fn save_ledger(&self, force: bool) {
+        let dirty = self.shared.ledger_dirty.swap(false, Ordering::Relaxed);
+        let Some(path) = &self.shared.ledger_path else {
+            return;
+        };
+        if !dirty && !force {
+            return;
+        }
+        let ledger = self.ledger().clone();
+        if let Err(error) = consensus_local_state::save_pool_ledger(path, &ledger) {
+            self.shared.ledger_dirty.store(true, Ordering::Relaxed);
+            eprintln!("mining pool: saving the ledger failed: {error:#}");
+        }
+    }
+
+    fn set_payout_error(&self, error: Option<String>) {
+        *self
+            .shared
+            .payout_error
+            .lock()
+            .expect("pool payout error lock poisoned") = error;
+    }
+
     fn record_block(&self, block: FoundBlockView) {
         let mut blocks = self
             .shared
@@ -340,8 +472,17 @@ pub async fn run_pool(
     handle: PoolHandle,
     node: SharedConsensusNode,
     payout_key: PayoutKey,
+    payout_wallet: PayoutWallet,
     relay: Option<ConsensusRelay>,
 ) {
+    // What the pool owes is paid whether or not it is open now.
+    let payouts = tokio::spawn(pay_out_forever(
+        handle.clone(),
+        node.clone(),
+        payout_wallet,
+        relay.clone(),
+    ));
+    let _payouts = AbortOnDrop(payouts);
     let mut changes = handle.shared.changes.subscribe();
     loop {
         let preference = handle.preference();
@@ -411,7 +552,11 @@ pub async fn run_pool(
                         return;
                     }
                     let next = handle.preference();
-                    if next.enabled != preference.enabled || next.port != preference.port {
+                    // Another mode pays through other templates, so miners start over.
+                    if next.enabled != preference.enabled
+                        || next.port != preference.port
+                        || next.mode != preference.mode
+                    {
                         break;
                     }
                 }
@@ -430,6 +575,198 @@ pub async fn run_pool(
     }
 }
 
+/// Aborts a task when the owner goes away, as when the node stops the pool.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Saves FPPS credit as it comes in and pays every miner owed the payout threshold, until the
+/// node stops.
+async fn pay_out_forever(
+    handle: PoolHandle,
+    node: SharedConsensusNode,
+    wallet: PayoutWallet,
+    relay: Option<ConsensusRelay>,
+) {
+    let mut save = tokio::time::interval(LEDGER_SAVE);
+    let mut pay = tokio::time::interval(PAYOUT_INTERVAL);
+    save.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    pay.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = save.tick() => handle.save_ledger(false),
+            _ = pay.tick() => pay_due(&handle, &node, &wallet, relay.as_ref()).await,
+        }
+    }
+}
+
+/// The Ledger fee of a payout to `recipients`: enough for the largest such transaction the wallet
+/// builds, so a payout is never refused for its fee. At the relay minimum that is a few units.
+fn payout_fee(recipients: usize) -> Amount {
+    let outputs = recipients + 1;
+    minimum_relay_fee(transaction_size(max_transaction_inputs(outputs), outputs))
+}
+
+/// One payout round. It first settles the payouts already sent: confirmed once
+/// [`PAYOUT_CONFIRMATIONS`] deep, or owed again when their transaction left the mempool without
+/// being mined. Then it pays every miner owed the threshold in one Ledger transaction from the
+/// node wallet, one output each; the pool pays the fee. When the wallet cannot cover them all,
+/// the most owed waits and the rest are tried again, so one large balance never holds up the
+/// others. A miner's credit drops by what it was sent once the node accepted the transaction,
+/// and the ledger is saved at once, so a restart never pays twice.
+async fn pay_due(
+    handle: &PoolHandle,
+    node: &SharedConsensusNode,
+    wallet: &PayoutWallet,
+    relay: Option<&ConsensusRelay>,
+) {
+    let mut node = node.lock().await;
+    if settle_payouts(handle, &node) {
+        handle.save_ledger(true);
+    }
+    let due = handle.ledger().due(handle.preference().payout_threshold);
+    if due.is_empty() {
+        handle.set_payout_error(None);
+        return;
+    }
+    let Some(wallet) = wallet() else {
+        handle.set_payout_error(Some(format!(
+            "{} miner{} owed a payout: unlock the node wallet to pay",
+            due.len(),
+            if due.len() == 1 { " is" } else { "s are" }
+        )));
+        return;
+    };
+    // Most owed first, which is also the order they are left out in.
+    let mut batch = due
+        .into_iter()
+        .take(MAX_PAYOUT_RECIPIENTS)
+        .collect::<VecDeque<_>>();
+    let mut waiting = 0;
+    let mut refusal = None;
+    while !batch.is_empty() {
+        let outputs = batch
+            .iter()
+            .map(|(address, amount)| Output {
+                owner: *address,
+                value: *amount,
+            })
+            .collect::<Vec<_>>();
+        match wallet.submit_payment(
+            &mut node,
+            &outputs,
+            payout_fee(outputs.len()),
+            "This payout",
+        ) {
+            Ok(receipt) => {
+                if let (Some(relay), Some(transaction)) =
+                    (relay, node.pending_transaction(&receipt.id).cloned())
+                {
+                    relay.transactions(vec![transaction]);
+                }
+                let height = node.status().height;
+                let mut ledger = handle.ledger();
+                for (address, amount) in &batch {
+                    ledger.record_payout(
+                        address,
+                        *amount,
+                        receipt.fee,
+                        hex(&receipt.id),
+                        unix_time_secs(),
+                        height,
+                    );
+                }
+                drop(ledger);
+                handle.save_ledger(true);
+                println!(
+                    "mining pool: paid {} miner{} in {}",
+                    batch.len(),
+                    if batch.len() == 1 { "" } else { "s" },
+                    hex(&receipt.id)
+                );
+                break;
+            }
+            Err(refused) => {
+                refusal = Some(refused);
+                batch.pop_front();
+                waiting += 1;
+            }
+        }
+    }
+    handle.set_payout_error(refusal.map(|refused| {
+        format!(
+            "{waiting} miner{} wait{} for a payout: {refused:#}",
+            if waiting == 1 { "" } else { "s" },
+            if waiting == 1 { "s" } else { "" }
+        )
+    }));
+}
+
+/// Settles pending payouts against the node's chain and mempool. Returns whether any changed.
+fn settle_payouts(handle: &PoolHandle, node: &Node<ConsensusChainStore>) -> bool {
+    let pending = handle.ledger().pending_transactions();
+    if pending.is_empty() {
+        return false;
+    }
+    let chain = node.chain();
+    let tip_height = chain.tip().height;
+    // Where each pending transaction not in the mempool was mined, walking down from the tip no
+    // further than the oldest of them could be.
+    let unmined = pending
+        .iter()
+        .filter_map(|(transaction, sent_at)| {
+            let id: Hash = decode_hex(transaction)?.try_into().ok()?;
+            (!node.has_pending_transaction(&id)).then_some((transaction.clone(), id, *sent_at))
+        })
+        .collect::<Vec<_>>();
+    let Some(lowest) = unmined.iter().map(|(_, _, sent_at)| *sent_at).min() else {
+        return false;
+    };
+    let mut mined_at = HashMap::new();
+    let mut hash = chain.tip_hash();
+    // Only a walk that reached `lowest` can tell a transaction was never mined.
+    let mut complete = false;
+    while let Some(block) = chain.block(&hash) {
+        if block.header.height <= lowest {
+            complete = true;
+            break;
+        }
+        for transaction in block
+            .sidecar
+            .iter()
+            .flat_map(|sidecar| sidecar.transactions.iter())
+        {
+            mined_at.insert(transaction.id(), block.header.height);
+        }
+        let Some(parent) = block.header.parent else {
+            break;
+        };
+        hash = parent;
+    }
+    let mut ledger = handle.ledger();
+    let mut changed = false;
+    for (transaction, id, _) in unmined {
+        match mined_at.get(&id) {
+            Some(height) if tip_height + 1 - height >= PAYOUT_CONFIRMATIONS => {
+                ledger.confirm_payout(&transaction);
+                changed = true;
+            }
+            Some(_) => {}
+            None if !complete => {}
+            None => {
+                eprintln!("mining pool: payout {transaction} left the mempool unmined; owed again");
+                ledger.drop_payout(&transaction);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// One block template for the miners of one payout key.
 struct Job {
     block: HeartbeatBlock,
@@ -439,10 +776,13 @@ struct Job {
     bits: u32,
     time: u32,
     network_difficulty: f64,
+    /// For FPPS, the block's whole Heartbeat payout and the node's fee then in force, which
+    /// price every share of this job.
+    share_value: Option<(Amount, u16)>,
 }
 
 impl Job {
-    fn new(block: HeartbeatBlock) -> Self {
+    fn new(block: HeartbeatBlock, share_value: Option<(Amount, u16)>) -> Self {
         let (prefix, suffix) = block.header.coinbase_parts();
         Self {
             coinbase_prefix: hex(&prefix),
@@ -451,6 +791,7 @@ impl Job {
             bits: crate::consensus::compact_target(&block.header.target),
             time: block.header.timestamp as u32,
             network_difficulty: difficulty_of(&block.header.target),
+            share_value,
             block,
         }
     }
@@ -609,8 +950,12 @@ impl WorkBoard {
             .work
             .template(prepared.timestamp, prepared.miner_public_key, split)
         {
-            Ok(block) => {
-                let job = Job::new(block);
+            Ok((block, payout)) => {
+                let share_value = preference
+                    .mode
+                    .pays_per_share()
+                    .then_some((payout, preference.fee_basis_points));
+                let job = Job::new(block, share_value);
                 *self
                     .handle
                     .shared
@@ -941,7 +1286,11 @@ impl Session {
                 "Use your iuna address (64 hex characters) as user name, optionally followed by .worker",
             )];
         };
-        let key = self.handle.preference().mode.template_key(address);
+        let mode = self.handle.preference().mode;
+        if mode.pays_per_share() && !self.handle.ledger().can_credit(&address) {
+            return vec![error_reply(id, 24, "The pool serves too many addresses")];
+        }
+        let key = mode.template_key(address);
         if self.key != Some(key) {
             // A second authorize may name another address; the old one is released only once
             // the new one is counted, so a refusal leaves the connection as it was.
@@ -1058,6 +1407,12 @@ impl Session {
             self.count(|miner| miner.stale += 1);
             return Err(Rejection::Stale);
         }
+        // The board learns of a new tip only at its next poll. A share it would still take
+        // costs nothing in solo mode, but FPPS would pay for work on a parent already beaten.
+        if job.share_value.is_some() && self.board.node.lock().await.status().tip != job.parent() {
+            self.count(|miner| miner.stale += 1);
+            return Err(Rejection::Stale);
+        }
         if version_bits & !self.version_mask != 0 {
             self.count(|miner| miner.rejected += 1);
             return Err(Rejection::VersionBits);
@@ -1088,6 +1443,13 @@ impl Session {
         if !self.seen.insert((extranonce, nonce, version, job.time)) {
             self.count(|miner| miner.rejected += 1);
             return Err(Rejection::Duplicate);
+        }
+        // FPPS pays the difficulty the miner was asked for, not the luck of the hash.
+        if let Some((payout, fee_basis_points)) = job.share_value {
+            self.handle.credit(
+                &address,
+                share_credit(required, job.network_difficulty, payout, fee_basis_points),
+            );
         }
         let now = Instant::now();
         self.count(|miner| {
@@ -1380,12 +1742,25 @@ mod tests {
     use super::*;
     use crate::{
         adapters::consensus_store::ConsensusChainStore,
-        app::consensus_node::Node,
-        consensus::{RewardShare, address_from_public_key},
+        app::{
+            consensus_node::Node,
+            pool_policy::{CREDIT_PER_UNIT, DEFAULT_PAYOUT_THRESHOLD, PayoutStatus},
+            wallet_commands::TicketParameters,
+        },
+        consensus::{
+            INITIAL_LEDGER_SUBSIDY, RewardShare, UNITS_PER_IUNA, address_from_public_key,
+            block_payouts, minimum_ticket_budget,
+        },
     };
 
     const POOL_KEY: PublicKey = [14; 32];
     const MINER: Address = [0x5a; 32];
+    /// The secret key of the test genesis output's owner.
+    const GENESIS_SEED: [u8; 32] = [
+        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c,
+        0xc4, 0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae,
+        0x7f, 0x60,
+    ];
 
     /// A Stratum client that builds its header the way mining firmware does, from the notify
     /// fields alone, so a byte-order mistake on either side shows.
@@ -1537,6 +1912,14 @@ mod tests {
     async fn pool_on_stratum_heights(
         fee_basis_points: u16,
     ) -> (PoolHandle, SharedConsensusNode, tempfile::TempDir) {
+        pool_in_mode(PoolMode::Solo, fee_basis_points, None).await
+    }
+
+    async fn pool_in_mode(
+        mode: PoolMode,
+        fee_basis_points: u16,
+        wallet: Option<Arc<Wallet>>,
+    ) -> (PoolHandle, SharedConsensusNode, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         let node =
             Node::open(ConsensusChainStore::open(directory.path().join("chain.sqlite3")).unwrap())
@@ -1559,15 +1942,17 @@ mod tests {
             PoolPreference {
                 enabled: true,
                 port,
-                mode: PoolMode::Solo,
+                mode,
                 fee_basis_points,
+                payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
             },
-            None,
+            Some(directory.path().join("pool.json")),
         );
         tokio::spawn(run_pool(
             handle.clone(),
             Arc::clone(&node),
             Arc::new(|| Some(POOL_KEY)),
+            Arc::new(move || wallet.clone()),
             None,
         ));
         for _ in 0..100 {
@@ -1628,6 +2013,160 @@ mod tests {
         stale[1] = json!("0");
         let refused = miner.call("mining.submit", stale).await;
         assert_eq!(refused["error"][0], json!(21), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn fpps_miners_mine_the_nodes_block_and_earn_each_share_less_the_fee() {
+        let wallet = Arc::new(Wallet::from_seed(GENESIS_SEED));
+        let (handle, node, directory) = pool_in_mode(PoolMode::Fpps, 250, None).await;
+        // A pending ticket's inclusion fee gives the block a Heartbeat payout to share.
+        wallet
+            .submit_ticket(
+                &mut *node.lock().await,
+                TicketParameters {
+                    budget: minimum_ticket_budget(1, INITIAL_LEDGER_SUBSIDY).unwrap(),
+                    duration: 1,
+                    fee: 40_000,
+                    mining_public_key: [9; 32],
+                    lottery_seed: [1; 32],
+                },
+            )
+            .unwrap();
+        let parent = node.lock().await.chain().tip().clone();
+        let mut miner = Miner::connect(pool_address(&handle)).await;
+        miner.handshake(&format!("{}.bitaxe", hex(&MINER))).await;
+        let (hash, params) = miner.solve(0);
+        let accepted = miner.call("mining.submit", params).await;
+        assert_eq!(accepted["result"], json!(true), "{accepted}");
+
+        let node_guard = node.lock().await;
+        let status = node_guard.status();
+        assert_eq!(hex(&status.tip), hash);
+        let tip = node_guard.chain().block(&status.tip).unwrap();
+        // The block pays the node all of it.
+        assert_eq!(tip.header.miner_public_key, POOL_KEY);
+        assert!(tip.header.reward_split.is_empty());
+        assert_eq!(tip.header.parent, Some(parent.tip));
+        let payout = block_payouts(&parent, tip)
+            .unwrap()
+            .heartbeat_total()
+            .unwrap();
+        drop(node_guard);
+        assert!(payout >= 40_000, "{payout}");
+
+        // At test difficulty every share is a block, so it earns the whole payout less the fee.
+        let view = handle.view();
+        assert_eq!(view.mode, PoolMode::Fpps);
+        assert_eq!(view.accounts.len(), 1);
+        assert_eq!(view.accounts[0].address, hex(&MINER));
+        assert_eq!(view.accounts[0].unpaid, payout * 9_750 / 10_000);
+        assert_eq!(view.owed, view.accounts[0].unpaid);
+
+        // The credit is saved, and a new pool on the same data directory still owes it.
+        handle.save_ledger(false);
+        let reopened = PoolHandle::new(
+            handle.preference(),
+            Some(directory.path().join("pool.json")),
+        );
+        assert_eq!(reopened.view().owed, view.owed);
+    }
+
+    #[tokio::test]
+    async fn fpps_pays_owed_miners_from_the_unlocked_wallet_in_one_transaction() {
+        let (handle, node, _directory) = pool_on_stratum_heights(0).await;
+        handle
+            .set_preference(PoolPreference {
+                enabled: false,
+                payout_threshold: UNITS_PER_IUNA / 10,
+                ..handle.preference()
+            })
+            .unwrap();
+        // The test genesis output holds 1 IUNA, which is all the wallet has: it cannot pay the
+        // three together, so the most owed waits and the other two are paid.
+        let (large, second, short) = ([0x6b; 32], [0x7c; 32], [0x8d; 32]);
+        let units = |amount: Amount| u128::from(amount) * CREDIT_PER_UNIT;
+        handle.credit(&large, units(UNITS_PER_IUNA * 7 / 10));
+        handle.credit(&MINER, units(UNITS_PER_IUNA / 5) + 7);
+        handle.credit(&second, units(UNITS_PER_IUNA * 3 / 20));
+        handle.credit(&short, units(UNITS_PER_IUNA / 10) - 1);
+
+        // Locked, nothing is paid and the operator is told why.
+        let locked: PayoutWallet = Arc::new(|| None);
+        pay_due(&handle, &node, &locked, None).await;
+        let view = handle.view();
+        assert!(view.payouts.is_empty());
+        assert!(
+            view.payout_error.as_deref().unwrap().contains("unlock"),
+            "{:?}",
+            view.payout_error
+        );
+
+        let wallet = Arc::new(Wallet::from_seed(GENESIS_SEED));
+        let unlocked: PayoutWallet = Arc::new(move || Some(Arc::clone(&wallet)));
+        pay_due(&handle, &node, &unlocked, None).await;
+        let view = handle.view();
+        assert!(
+            view.payout_error
+                .as_deref()
+                .unwrap()
+                .starts_with("1 miner waits for a payout"),
+            "{:?}",
+            view.payout_error
+        );
+        assert_eq!(view.payouts.len(), 2);
+        assert_eq!(view.payouts[0].transaction, view.payouts[1].transaction);
+        assert!(
+            view.payouts
+                .iter()
+                .all(|payout| payout.status == PayoutStatus::Pending
+                    && payout.fee == payout_fee(2))
+        );
+        let paid = handle.ledger().accounts[&hex(&MINER)].clone();
+        assert_eq!((paid.credit, paid.paid), (7, UNITS_PER_IUNA / 5));
+        // The most owed waits, and the one just short of the threshold too.
+        assert_eq!(view.owed, UNITS_PER_IUNA * 7 / 10 + UNITS_PER_IUNA / 10 - 1);
+        let transaction_id: Hash = decode_hex(&view.payouts[0].transaction)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let transaction = node
+            .lock()
+            .await
+            .pending_transaction(&transaction_id)
+            .cloned()
+            .unwrap();
+        for (address, amount) in [
+            (MINER, UNITS_PER_IUNA / 5),
+            (second, UNITS_PER_IUNA * 3 / 20),
+        ] {
+            assert!(
+                transaction
+                    .outputs
+                    .iter()
+                    .any(|output| output.owner == address && output.value == amount)
+            );
+        }
+
+        // Paid miners are not paid again while their payout is pending.
+        pay_due(&handle, &node, &unlocked, None).await;
+        assert_eq!(handle.view().payouts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_payout_that_left_the_mempool_unmined_is_owed_again() {
+        let (handle, node, _directory) = pool_on_stratum_heights(0).await;
+        let height = node.lock().await.status().height;
+        handle.credit(&MINER, 5 * CREDIT_PER_UNIT);
+        handle
+            .ledger()
+            .record_payout(&MINER, 5, 1, "ee".repeat(32), 0, height);
+        assert_eq!(handle.view().owed, 0);
+        let locked: PayoutWallet = Arc::new(|| None);
+        pay_due(&handle, &node, &locked, None).await;
+        let view = handle.view();
+        assert_eq!(view.owed, 5);
+        assert_eq!(view.payouts[0].status, PayoutStatus::Dropped);
+        assert_eq!(handle.ledger().accounts[&hex(&MINER)].paid, 0);
     }
 
     #[tokio::test]

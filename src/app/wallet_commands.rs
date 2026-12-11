@@ -374,23 +374,42 @@ impl Wallet {
         amount: Amount,
         fee: Amount,
     ) -> Result<Transaction> {
-        if amount == 0 {
+        self.build_payment(
+            state,
+            reserved_inputs,
+            &[Output {
+                owner: recipient,
+                value: amount,
+            }],
+            fee,
+            "This transfer",
+        )
+    }
+
+    /// One Ledger transaction paying every output in `payments`, plus change.
+    pub fn build_payment(
+        &self,
+        state: &ConsensusState,
+        reserved_inputs: &BTreeSet<OutPoint>,
+        payments: &[Output],
+        fee: Amount,
+        object: &str,
+    ) -> Result<Transaction> {
+        if payments.is_empty() || payments.iter().any(|payment| payment.value == 0) {
             bail!("Ledger amount must be positive");
         }
-        let required = amount
-            .checked_add(fee)
+        let required = payments
+            .iter()
+            .try_fold(fee, |total, payment| total.checked_add(payment.value))
             .ok_or_else(|| anyhow::anyhow!("amount overflow"))?;
         let (selected, total) = self.select_inputs(
             state,
             reserved_inputs,
             required,
-            max_transfer_inputs(),
-            "This transfer",
+            max_transaction_inputs(payments.len() + 1),
+            object,
         )?;
-        let mut outputs = vec![Output {
-            owner: recipient,
-            value: amount,
-        }];
+        let mut outputs = payments.to_vec();
         if total > required {
             let change_key = self.fresh_change_key(state)?;
             outputs.push(Output {
@@ -436,14 +455,33 @@ impl Wallet {
         amount: Amount,
         fee: Amount,
     ) -> Result<SubmissionReceipt> {
+        self.submit_payment(
+            node,
+            &[Output {
+                owner: recipient,
+                value: amount,
+            }],
+            fee,
+            "This transfer",
+        )
+    }
+
+    /// Builds, signs and submits one Ledger transaction paying every output in `payments`.
+    pub fn submit_payment<R: ChainRepository>(
+        &self,
+        node: &mut Node<R>,
+        payments: &[Output],
+        fee: Amount,
+        object: &str,
+    ) -> Result<SubmissionReceipt> {
         self.sync_change_cursor(node);
         self.release_change_on_error(|| {
-            let transaction = self.build_transaction(
+            let transaction = self.build_payment(
                 node.chain().tip(),
                 &node.reserved_inputs(),
-                recipient,
-                amount,
+                payments,
                 fee,
+                object,
             )?;
             let id = transaction.id();
             let fee = node.submit_transaction(transaction)?;

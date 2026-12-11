@@ -368,24 +368,50 @@ Heartbeats through it. Stratum mining starts at the activation height in
 
 `POST /api/pool` with
 `{ "enabled": true, "port": 3333, "mode": "solo", "fee_basis_points": 150 }`
-opens the pool on all interfaces; `false` closes it. The default port is `3333`,
-or `13333` on testnet, and must differ from the P2P port. The fee is in basis
-points (`150` is 1.5%, `0` keeps nothing, `10000` everything). Opening needs a
-node wallet, because the fee is paid to its key; the wallet may stay locked.
-The settings are saved in `pool.json` and survive restarts. A new port or switch
-reopens the listener and drops connected miners, which reconnect; a new fee
-applies from the next template. `GET /api/pool` returns the settings, whether
-the pool listens (`listening`, `error`), why it has no work (`work_error`), the
-activation height, the network difficulty, and every connected miner with its
-IP address, hashrate estimate, difficulty and shares, plus the last `50` blocks
-its miners found. It is an operator route because it shows IP addresses.
+opens the pool on all interfaces; `false` closes it. The mode is `solo` or
+`fpps`. The default port is `3333`, or `13333` on testnet, and must differ from
+the P2P port. The fee is in basis points (`150` is 1.5%, `0` keeps nothing,
+`10000` everything). `payout_threshold` is in units, at least `1,000,000`
+(`0.01 IUNA`), `1 IUNA` by default, and is kept when left out. Opening needs a
+node wallet, because the fee is paid to its key; in `solo` mode the wallet may
+stay locked. The settings are saved in `pool.json` and survive restarts. A new
+port, switch or mode reopens the listener and drops connected miners, which
+reconnect; a new fee applies from the next template. `GET /api/pool` returns the
+settings, whether the pool listens (`listening`, `error`), why it has no work
+(`work_error`), the activation height, the network difficulty, and every
+connected miner with its IP address, hashrate estimate, difficulty and shares,
+plus the last `50` blocks its miners found. For FPPS it also returns what the
+pool owes in all (`owed`), the `100` most-owed accounts with what each is owed
+and was paid, the last `50` payouts, and why the last payout round stopped
+(`payout_error`). It is an operator route because it shows IP addresses.
 
 Miners set the pool to `stratum+tcp://<node address>:<port>`, their user name to
 the iuna address their blocks should pay, optionally followed by `.worker`, and
 any password. In `solo` mode every miner works on its own blocks: a block it
 finds pays its address `100% - fee` of the Heartbeat payout through the header's
 reward split, and the node's key the rest. The node never holds a miner's
-reward. Other pool modes can share one template between miners.
+reward.
+
+In `fpps` mode (full pay per share) all miners share one template whose whole
+Heartbeat payout goes to the node's key. Each accepted share earns the
+probability that a share of its difficulty is a block, its difficulty divided by
+the network difficulty, times the template's whole Heartbeat payout (ticket
+slices and fees included), less the fee. The node bears the variance: miners are
+paid for their shares whether the pool finds blocks or not. Earned credit is
+saved in `pool-ledger.json` every `10` seconds and when the node stops, so a
+crash loses at most that much. The ledger holds at most `10,000` addresses;
+beyond that FPPS refuses new ones. A share counts only while its job still
+builds on the node's tip. Every minute the node pays every miner owed at least
+the threshold, in whole units, with one Ledger transaction from the node wallet
+with an output for each, at most `64`; the node pays the fee. When the wallet
+cannot cover them all, the most owed waits and the rest are paid. The credit
+drops and the ledger is saved as soon as the node accepts the transaction. A
+payout stays pending until its transaction is `6` Heartbeats deep; if it leaves
+the mempool without being mined, the amount is owed again. Payouts need an
+unlocked wallet with enough spendable funds; until then miners stay owed and
+`payout_error` says why. Switching back to `solo` keeps paying what is owed. As
+with any FPPS pool, a miner that withholds the blocks it finds still gets paid
+for its shares, so offer FPPS only to miners you trust.
 
 The pool rolls BIP320's version bits, gives each connection 4 bytes of
 extranonce 1 with 4 bytes of extranonce 2, refreshes work on every new tip and
