@@ -244,6 +244,15 @@ spec:
             - --no-bootstrap-peers
             - --wallet-endpoint
             - 0.0.0.0:18662
+          env:
+            # Unlocks /data/wallet.json at start, so the FPPS pool can pay its miners. The
+            # admin page cannot manage this wallet: it is copied into the volume by hand.
+            - name: IUNA_WALLET_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iuna-node-wallet
+                  key: password
+                  optional: true
           ports:
             - name: management
               containerPort: 8080
