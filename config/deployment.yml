@@ -154,7 +154,7 @@ metadata:
   namespace: iuna
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
-    traefik.ingress.kubernetes.io/router.middlewares: default-redirect-https@kubernetescrd,iuna-iuna-admin-ip-allowlist@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: default-redirect-https@kubernetescrd,iuna-iuna-admin-ip-allowlist@kubernetescrd,iuna-iuna-admin-basic-auth@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:
@@ -182,6 +182,20 @@ spec:
   ipAllowList:
     sourceRange:
 ${IUNA_ADMIN_IP_ALLOWLIST_LOCAL}
+---
+# Behind the IP allowlist, the admin hosts also ask for a user name and password. deployment.sh
+# creates the iuna-admin-basic-auth Secret from the local, untracked config/admin-basic-auth.local.
+# The Authorization header is removed before the request reaches the node.
+apiVersion: traefik.containo.us/v1alpha1
+kind: Middleware
+metadata:
+  name: iuna-admin-basic-auth
+  namespace: iuna
+spec:
+  basicAuth:
+    secret: iuna-admin-basic-auth
+    realm: iuna admin
+    removeHeader: true
 ---
 # The mainnet node's Stratum pool, stratum.jhx.app, in FPPS mode: miners are paid per share from
 # the node wallet, which must be unlocked for payouts. What they are owed is kept in
@@ -432,7 +446,7 @@ metadata:
   namespace: iuna
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
-    traefik.ingress.kubernetes.io/router.middlewares: default-redirect-https@kubernetescrd,iuna-iuna-admin-ip-allowlist@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: default-redirect-https@kubernetescrd,iuna-iuna-admin-ip-allowlist@kubernetescrd,iuna-iuna-admin-basic-auth@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:

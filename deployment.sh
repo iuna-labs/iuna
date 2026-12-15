@@ -41,6 +41,9 @@ usage() {
   echo "  $0 --website-only"
 }
 
+# htpasswd file (bcrypt) for the admin hosts; local only, see .gitignore.
+ADMIN_BASIC_AUTH_FILE="config/admin-basic-auth.local"
+
 die() {
   echo "error: $*" >&2
   exit 1
@@ -956,6 +959,32 @@ render_manifest() {
     ' > "$output"
 }
 
+check_admin_basic_auth() {
+  local local_basic_auth_file="$1"
+  local basic_auth_entry
+  local basic_auth_entry_count=0
+
+  [ -f "$local_basic_auth_file" ] || \
+    die "missing local admin credentials: ${local_basic_auth_file} (create it with: htpasswd -cB ${local_basic_auth_file} USER)"
+  while IFS= read -r basic_auth_entry || [ -n "$basic_auth_entry" ]; do
+    [ -z "$basic_auth_entry" ] && continue
+    [[ "$basic_auth_entry" =~ ^[^:[:space:]]+:\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$ ]] || \
+      die "invalid entry in ${local_basic_auth_file}: expected USER:BCRYPT_HASH from htpasswd -B"
+    basic_auth_entry_count=$((basic_auth_entry_count + 1))
+  done < "$local_basic_auth_file"
+  [ "$basic_auth_entry_count" -gt 0 ] || die "local admin credentials are empty: ${local_basic_auth_file}"
+}
+
+apply_admin_basic_auth() {
+  local kubectl_context="$1"
+  local local_basic_auth_file="$2"
+
+  # Piped into apply so the hashes never land in a temporary manifest.
+  kubectl --context "$kubectl_context" -n iuna create secret generic iuna-admin-basic-auth \
+    --from-file=users="$local_basic_auth_file" --dry-run=client -o yaml | \
+    kubectl --context "$kubectl_context" apply -f -
+}
+
 deploy_docker_image() {
   local version="$1"
   local genesis="$2"
@@ -966,6 +995,7 @@ deploy_docker_image() {
   local tmp_folder
 
   require_command kubectl
+  check_admin_basic_auth "$ADMIN_BASIC_AUTH_FILE"
 
   tmp_folder="$(mktemp -d)"
   trap 'rm -rf "${tmp_folder:-}"; trap - RETURN' RETURN
@@ -974,6 +1004,7 @@ deploy_docker_image() {
   import_image_to_k3s "$node_image" "$tmp_folder"
   render_manifest "$www_image" "$node_image" "$node_pvc" "${tmp_folder}/deployment.yml"
   kubectl --context "$kubectl_context" apply -f config/traefik.yml
+  apply_admin_basic_auth "$kubectl_context" "$ADMIN_BASIC_AUTH_FILE"
 
   if [ "$genesis" = "true" ]; then
     echo "WARNING: the existing chain is about to be permanently deleted."
@@ -1063,6 +1094,7 @@ main() {
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must look like 0.2.48"
 
   ensure_clean_worktree
+  check_admin_basic_auth "$ADMIN_BASIC_AUTH_FILE"
 
   if [ "$genesis" = "true" ]; then
     echo "WARNING: this starts a new chain with a fresh PVC."
