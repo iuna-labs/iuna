@@ -964,12 +964,16 @@ check_admin_basic_auth() {
   local basic_auth_entry
   local basic_auth_entry_count=0
 
+  require_command htpasswd
   [ -f "$local_basic_auth_file" ] || \
     die "missing local admin credentials: ${local_basic_auth_file} (create it with: htpasswd -cB ${local_basic_auth_file} USER)"
   while IFS= read -r basic_auth_entry || [ -n "$basic_auth_entry" ]; do
     [ -z "$basic_auth_entry" ] && continue
     [[ "$basic_auth_entry" =~ ^[^:[:space:]]+:\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$ ]] || \
       die "invalid entry in ${local_basic_auth_file}: expected USER:BCRYPT_HASH from htpasswd -B"
+    # htpasswd stores an empty password when its prompt gets no terminal input.
+    ! htpasswd -vb "$local_basic_auth_file" "${basic_auth_entry%%:*}" '' >/dev/null 2>&1 || \
+      die "empty password for ${basic_auth_entry%%:*} in ${local_basic_auth_file}"
     basic_auth_entry_count=$((basic_auth_entry_count + 1))
   done < "$local_basic_auth_file"
   [ "$basic_auth_entry_count" -gt 0 ] || die "local admin credentials are empty: ${local_basic_auth_file}"
