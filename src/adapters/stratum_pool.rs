@@ -2495,15 +2495,20 @@ mod tests {
         let (handle, node, _directory) = pool_with_limits(PoolMode::Fpps, 150, None, limits).await;
         let address = pool_address(&handle);
         let started = Instant::now();
-        let mut connecting = JoinSet::new();
-        for index in 0..MAX_POOL_CONNECTIONS {
-            connecting.spawn(async move {
-                let mut miner = Miner::connect(address).await;
-                miner.handshake(&format!("{}.{index}", hex(&MINER))).await;
-                miner
-            });
+        // In groups: all at once overflows the accept queue of macOS, which holds 128 and resets
+        // the rest.
+        let mut miners = Vec::new();
+        while miners.len() < MAX_POOL_CONNECTIONS {
+            let mut connecting = JoinSet::new();
+            for index in miners.len()..(miners.len() + 64).min(MAX_POOL_CONNECTIONS) {
+                connecting.spawn(async move {
+                    let mut miner = Miner::connect(address).await;
+                    miner.handshake(&format!("{}.{index}", hex(&MINER))).await;
+                    miner
+                });
+            }
+            miners.extend(connecting.join_all().await);
         }
-        let mut miners = connecting.join_all().await;
         println!("{} miners ready in {:?}", miners.len(), started.elapsed());
         assert_eq!(handle.view().miners.len(), MAX_POOL_CONNECTIONS);
 
