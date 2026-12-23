@@ -63,9 +63,15 @@ const HASHRATE_WINDOW: Duration = Duration::from_secs(600);
 /// Templates are rebuilt this often on the same tip, so new tickets and timestamps get in.
 const TEMPLATE_REFRESH: Duration = Duration::from_secs(30);
 const TIP_POLL: Duration = Duration::from_millis(250);
-pub const MAX_POOL_CONNECTIONS: usize = 64;
-/// Miners behind one NAT share an address, so this stays generous.
-const MAX_CONNECTIONS_PER_IP: usize = 32;
+pub const MAX_POOL_CONNECTIONS: usize = 512;
+/// Miners behind one NAT share an address, so this leaves room for a home full of them.
+const MAX_CONNECTIONS_PER_IP: usize = 16;
+/// Once the pool is more than half full, a miner without an accepted share for this long is
+/// closed. Its difficulty falls every quiet minute, so by then only an idle or extremely slow
+/// miner has found nothing.
+const SHARE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Refused connections are logged at most this often.
+const REFUSAL_LOG: Duration = Duration::from_secs(60);
 /// Shares kept for the hashrate estimate per connection, however fast they come.
 const MAX_HASHRATE_SAMPLES: usize = 4_096;
 /// Each payout key costs a template per refresh, so a flood of addresses cannot cost more.
@@ -117,6 +123,25 @@ struct PoolShared {
     ledger_dirty: AtomicBool,
     /// Why the last payout round could not pay everyone it owed.
     payout_error: StdMutex<Option<String>>,
+    limits: ConnectionLimits,
+    /// Connections refused for want of a slot since the node started.
+    refused_connections: AtomicU64,
+}
+
+/// How many connections the pool serves. Only tests use other limits than the default.
+#[derive(Clone, Copy, Debug)]
+struct ConnectionLimits {
+    total: usize,
+    per_ip: usize,
+}
+
+impl Default for ConnectionLimits {
+    fn default() -> Self {
+        Self {
+            total: MAX_POOL_CONNECTIONS,
+            per_ip: MAX_CONNECTIONS_PER_IP,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -178,6 +203,10 @@ pub struct PoolView {
     pub activation_height: u64,
     pub network_difficulty: Option<f64>,
     pub hashrate: f64,
+    pub max_connections: usize,
+    /// Connections refused since the node started, because the pool or their IP address had no
+    /// slot left.
+    pub refused_connections: u64,
     pub miners: Vec<MinerView>,
     pub blocks: Vec<FoundBlockView>,
     /// What the pool owes its FPPS miners together, in units.
@@ -235,6 +264,14 @@ impl Default for PoolHandle {
 
 impl PoolHandle {
     pub fn new(preference: PoolPreference, preference_path: Option<PathBuf>) -> Self {
+        Self::with_limits(preference, preference_path, ConnectionLimits::default())
+    }
+
+    fn with_limits(
+        preference: PoolPreference,
+        preference_path: Option<PathBuf>,
+        limits: ConnectionLimits,
+    ) -> Self {
         let ledger_path = preference_path
             .as_deref()
             .map(consensus_local_state::pool_ledger_path);
@@ -266,6 +303,8 @@ impl PoolHandle {
                 ledger_path,
                 ledger_dirty: AtomicBool::new(false),
                 payout_error: StdMutex::default(),
+                limits,
+                refused_connections: AtomicU64::new(0),
             }),
         }
     }
@@ -357,6 +396,8 @@ impl PoolHandle {
             hashrate: miners
                 .iter()
                 .fold(0.0, |total, miner| total + miner.hashrate),
+            max_connections: self.shared.limits.total,
+            refused_connections: self.shared.refused_connections.load(Ordering::Relaxed),
             miners,
             blocks: self
                 .shared
@@ -524,7 +565,8 @@ pub async fn run_pool(
         ));
         let mut tasks = JoinSet::new();
         tasks.spawn(Arc::clone(&board).refresh_forever());
-        let connections = Arc::new(ConnectionSlots::default());
+        let connections = Arc::new(ConnectionSlots::new(handle.shared.limits));
+        let mut refusals = RefusalLog::default();
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
@@ -533,7 +575,15 @@ pub async fn run_pool(
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         continue;
                     };
-                    if !connections.acquire(remote.ip()) {
+                    if let Err(refusal) = connections.acquire(remote.ip()) {
+                        handle.shared.refused_connections.fetch_add(1, Ordering::Relaxed);
+                        if let Some(count) = refusals.record(Instant::now()) {
+                            eprintln!(
+                                "mining pool: refused {count} connection(s), the last from {}: {}",
+                                remote.ip(),
+                                refusal.message()
+                            );
+                        }
                         continue;
                     }
                     let _ = stream.set_nodelay(true);
@@ -1047,6 +1097,8 @@ struct Session {
     window_started: Instant,
     window_shares: u32,
     rejections_in_a_row: u32,
+    /// When the last share was accepted, or when the miner got a fair chance to start.
+    last_accepted: Instant,
 }
 
 impl Session {
@@ -1080,6 +1132,7 @@ impl Session {
             window_started: Instant::now(),
             window_shares: 0,
             rejections_in_a_row: 0,
+            last_accepted: Instant::now(),
         }
     }
 
@@ -1133,6 +1186,7 @@ impl Session {
             } else {
                 opened + AUTHORIZE_TIMEOUT
             };
+            let review = self.window_started + Duration::from_secs_f64(RETARGET_SECS);
             tokio::select! {
                 read = read_line(reader, &mut line) => {
                     if !read? {
@@ -1162,6 +1216,11 @@ impl Session {
                         for message in self.new_work(update.clean).await {
                             send(writer, &message).await?;
                         }
+                    }
+                }
+                () = tokio::time::sleep_until(review.into()), if self.worker.is_some() => {
+                    for message in self.review().await? {
+                        send(writer, &message).await?;
                     }
                 }
                 () = tokio::time::sleep_until(deadline.into()) => {
@@ -1300,6 +1359,11 @@ impl Session {
             if let Some(previous) = self.key.replace(key) {
                 self.board.unsubscribe(previous).await;
             }
+        }
+        if self.worker.is_none() {
+            // It mines from now on; time spent on the handshake does not count.
+            self.window_started = Instant::now();
+            self.last_accepted = Instant::now();
         }
         self.worker = Some((address, worker.clone()));
         self.handle.update_miner(self.id, |miner| {
@@ -1452,6 +1516,7 @@ impl Session {
             );
         }
         let now = Instant::now();
+        self.last_accepted = now;
         self.count(|miner| {
             miner.accepted += 1;
             miner.best_share = miner.best_share.max(share_difficulty);
@@ -1513,6 +1578,39 @@ impl Session {
         if elapsed < RETARGET_SECS && self.window_shares < 30 {
             return false;
         }
+        self.re_aim()
+    }
+
+    /// Looks at a miner whose window ended without a share to end it. Its difficulty comes down,
+    /// or a slow miner would never find the share that lowers it. Fails when the pool needs the
+    /// slot of a miner that finds nothing.
+    async fn review(&mut self) -> Result<Vec<Value>> {
+        let has_work = match self.key {
+            Some(key) => self.board.job(key).await.is_some(),
+            None => false,
+        };
+        if !has_work {
+            // Without work it cannot find a share, which is not its fault.
+            self.window_started = Instant::now();
+            self.window_shares = 0;
+            self.last_accepted = Instant::now();
+            return Ok(Vec::new());
+        }
+        if self.last_accepted.elapsed() >= SHARE_TIMEOUT && self.connections.crowded() {
+            anyhow::bail!(
+                "no accepted share in {} minutes while the pool is over half full",
+                SHARE_TIMEOUT.as_secs() / 60
+            );
+        }
+        if self.re_aim() {
+            return Ok(self.new_work(false).await);
+        }
+        Ok(Vec::new())
+    }
+
+    /// Aims the difficulty by the window so far and starts a new one. Returns whether it changed.
+    fn re_aim(&mut self) -> bool {
+        let elapsed = self.window_started.elapsed().as_secs_f64();
         let next = vardiff(
             self.difficulty,
             self.network_difficulty,
@@ -1551,24 +1649,50 @@ impl Drop for Session {
 }
 
 /// Open connections, in all and per IP address, so one host cannot take every slot.
-#[derive(Default)]
 struct ConnectionSlots {
+    limits: ConnectionLimits,
     per_ip: StdMutex<HashMap<IpAddr, usize>>,
 }
 
-impl ConnectionSlots {
-    fn acquire(&self, ip: IpAddr) -> bool {
-        let mut per_ip = self.per_ip.lock().expect("pool connections lock poisoned");
-        let total: usize = per_ip.values().sum();
-        let count = per_ip.entry(ip).or_default();
-        if total >= MAX_POOL_CONNECTIONS || *count >= MAX_CONNECTIONS_PER_IP {
-            if *count == 0 {
-                per_ip.remove(&ip);
-            }
-            return false;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Refusal {
+    PoolFull,
+    AddressFull,
+}
+
+impl Refusal {
+    fn message(self) -> &'static str {
+        match self {
+            Self::PoolFull => "the pool is full",
+            Self::AddressFull => "too many connections from that IP address",
         }
-        *count += 1;
-        true
+    }
+}
+
+impl ConnectionSlots {
+    fn new(limits: ConnectionLimits) -> Self {
+        Self {
+            limits,
+            per_ip: StdMutex::default(),
+        }
+    }
+
+    fn acquire(&self, ip: IpAddr) -> std::result::Result<(), Refusal> {
+        let mut per_ip = self.per_ip.lock().expect("pool connections lock poisoned");
+        if per_ip.values().sum::<usize>() >= self.limits.total {
+            return Err(Refusal::PoolFull);
+        }
+        if per_ip.get(&ip).copied().unwrap_or(0) >= self.limits.per_ip {
+            return Err(Refusal::AddressFull);
+        }
+        *per_ip.entry(ip).or_default() += 1;
+        Ok(())
+    }
+
+    /// More than half the slots are taken.
+    fn crowded(&self) -> bool {
+        let per_ip = self.per_ip.lock().expect("pool connections lock poisoned");
+        per_ip.values().sum::<usize>() * 2 > self.limits.total
     }
 
     fn release(&self, ip: IpAddr) {
@@ -1579,6 +1703,28 @@ impl ConnectionSlots {
                 per_ip.remove(&ip);
             }
         }
+    }
+}
+
+/// Counts refused connections between log lines, so a flood of them cannot flood the log.
+#[derive(Default)]
+struct RefusalLog {
+    unlogged: u64,
+    logged_at: Option<Instant>,
+}
+
+impl RefusalLog {
+    /// The refusals since the last log line when it is time for another.
+    fn record(&mut self, now: Instant) -> Option<u64> {
+        self.unlogged += 1;
+        if self
+            .logged_at
+            .is_some_and(|at| now.duration_since(at) < REFUSAL_LOG)
+        {
+            return None;
+        }
+        self.logged_at = Some(now);
+        Some(std::mem::take(&mut self.unlogged))
     }
 }
 
@@ -1920,6 +2066,15 @@ mod tests {
         fee_basis_points: u16,
         wallet: Option<Arc<Wallet>>,
     ) -> (PoolHandle, SharedConsensusNode, tempfile::TempDir) {
+        pool_with_limits(mode, fee_basis_points, wallet, ConnectionLimits::default()).await
+    }
+
+    async fn pool_with_limits(
+        mode: PoolMode,
+        fee_basis_points: u16,
+        wallet: Option<Arc<Wallet>>,
+        limits: ConnectionLimits,
+    ) -> (PoolHandle, SharedConsensusNode, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         let node =
             Node::open(ConsensusChainStore::open(directory.path().join("chain.sqlite3")).unwrap())
@@ -1938,7 +2093,7 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let handle = PoolHandle::new(
+        let handle = PoolHandle::with_limits(
             PoolPreference {
                 enabled: true,
                 port,
@@ -1947,6 +2102,7 @@ mod tests {
                 payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
             },
             Some(directory.path().join("pool.json")),
+            limits,
         );
         tokio::spawn(run_pool(
             handle.clone(),
@@ -2206,6 +2362,205 @@ mod tests {
             .await;
         assert_eq!(refused["error"][0], json!(24));
         assert!(miner.job.is_none());
+    }
+
+    #[test]
+    fn slots_are_limited_in_all_and_per_address() {
+        let slots = ConnectionSlots::new(ConnectionLimits {
+            total: 4,
+            per_ip: 2,
+        });
+        let ip = |last| IpAddr::from([192, 0, 2, last]);
+        assert_eq!(slots.acquire(ip(1)), Ok(()));
+        assert_eq!(slots.acquire(ip(1)), Ok(()));
+        assert_eq!(slots.acquire(ip(1)), Err(Refusal::AddressFull));
+        assert!(!slots.crowded());
+        assert_eq!(slots.acquire(ip(2)), Ok(()));
+        assert!(slots.crowded());
+        assert_eq!(slots.acquire(ip(3)), Ok(()));
+        assert_eq!(slots.acquire(ip(4)), Err(Refusal::PoolFull));
+        slots.release(ip(1));
+        assert_eq!(slots.acquire(ip(4)), Ok(()));
+        // Refused addresses leave nothing behind.
+        assert_eq!(slots.per_ip.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn refusals_are_logged_once_a_minute_with_their_count() {
+        let mut log = RefusalLog::default();
+        let start = Instant::now();
+        assert_eq!(log.record(start), Some(1));
+        assert_eq!(log.record(start + Duration::from_secs(1)), None);
+        assert_eq!(log.record(start + Duration::from_secs(59)), None);
+        assert_eq!(log.record(start + REFUSAL_LOG), Some(3));
+    }
+
+    #[tokio::test]
+    async fn a_connection_over_the_limit_is_closed_and_counted() {
+        let limits = ConnectionLimits {
+            total: 8,
+            per_ip: 1,
+        };
+        let (handle, _node, _directory) = pool_with_limits(PoolMode::Fpps, 150, None, limits).await;
+        let mut first = Miner::connect(pool_address(&handle)).await;
+        first.handshake(&hex(&MINER)).await;
+        let mut second = Miner::connect(pool_address(&handle)).await;
+        let mut line = String::new();
+        let read =
+            tokio::time::timeout(Duration::from_secs(20), second.reader.read_line(&mut line))
+                .await
+                .expect("the pool closes it at once");
+        assert!(matches!(read, Ok(0) | Err(_)), "{line}");
+        let view = handle.view();
+        assert_eq!(view.refused_connections, 1);
+        assert_eq!(view.max_connections, 8);
+        assert_eq!(view.miners.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_silent_miner_gets_easier_shares_and_loses_its_slot_only_in_a_crowd() {
+        let (handle, node, _directory) = pool_on_stratum_heights(150).await;
+        let board = Arc::new(WorkBoard::new(
+            handle.clone(),
+            node,
+            Arc::new(|| Some(POOL_KEY)),
+        ));
+        let _refresh = AbortOnDrop(tokio::spawn(Arc::clone(&board).refresh_forever()));
+        let slots = Arc::new(ConnectionSlots::new(ConnectionLimits {
+            total: 2,
+            per_ip: 2,
+        }));
+        let remote = SocketAddr::from(([192, 0, 2, 1], 1));
+        slots.acquire(remote.ip()).unwrap();
+        let mut session = Session::new(handle, board, None, remote, Arc::clone(&slots));
+        session
+            .handle_message(json!({ "id": 1, "method": "mining.subscribe", "params": [] }))
+            .await;
+        session
+            .handle_message(json!({
+                "id": 2, "method": "mining.authorize", "params": [hex(&MINER), "x"]
+            }))
+            .await;
+        let long_ago = Instant::now()
+            .checked_sub(SHARE_TIMEOUT + Duration::from_secs(1))
+            .unwrap();
+
+        // Without work the clock starts over instead of running out.
+        slots.acquire(remote.ip()).unwrap();
+        let key = session.key.replace([0x77; 32]);
+        session.board.state.lock().await.prepared = None;
+        session.last_accepted = long_ago;
+        assert!(session.review().await.unwrap().is_empty());
+        assert!(session.last_accepted.elapsed() < SHARE_TIMEOUT);
+        assert_eq!(session.difficulty, DEFAULT_DIFFICULTY);
+        session.key = key;
+        slots.release(remote.ip());
+        for _ in 0..200 {
+            if session.board.job(MINER).await.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(session.board.job(MINER).await.is_some());
+
+        // A quiet minute lowers the difficulty and sends the job again.
+        session.network_difficulty = 1e9;
+        session.window_started = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        let messages = session.review().await.unwrap();
+        assert_eq!(session.difficulty, DEFAULT_DIFFICULTY / 4.0);
+        assert_eq!(messages.last().unwrap()["method"], "mining.notify");
+        assert_eq!(messages.last().unwrap()["params"][8], json!(false));
+
+        // A miner that finds nothing keeps its slot while there is room, not in a crowd.
+        session.last_accepted = long_ago;
+        assert!(session.review().await.is_ok());
+        slots.acquire(remote.ip()).unwrap();
+        assert!(session.review().await.is_err());
+        session.last_accepted = Instant::now();
+        assert!(session.review().await.is_ok());
+    }
+
+    /// `cargo test --release --lib full_pool -- --ignored --nocapture` measures a full pool: how
+    /// long shares wait for an answer at twenty times the rate vardiff aims at, and how long a new
+    /// tip takes to reach every miner.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "load test"]
+    async fn a_full_pool_answers_shares_and_spreads_new_work_in_time() {
+        const ROUNDS: usize = 20;
+        crate::adapters::http_listener::raise_open_file_limit();
+        let limits = ConnectionLimits {
+            total: MAX_POOL_CONNECTIONS,
+            per_ip: MAX_POOL_CONNECTIONS,
+        };
+        let (handle, node, _directory) = pool_with_limits(PoolMode::Fpps, 150, None, limits).await;
+        let address = pool_address(&handle);
+        let started = Instant::now();
+        let mut connecting = JoinSet::new();
+        for index in 0..MAX_POOL_CONNECTIONS {
+            connecting.spawn(async move {
+                let mut miner = Miner::connect(address).await;
+                miner.handshake(&format!("{}.{index}", hex(&MINER))).await;
+                miner
+            });
+        }
+        let mut miners = connecting.join_all().await;
+        println!("{} miners ready in {:?}", miners.len(), started.elapsed());
+        assert_eq!(handle.view().miners.len(), MAX_POOL_CONNECTIONS);
+
+        // Shares with a rolled time are refused after the locks every share takes, and unlike
+        // valid ones, which are all blocks at test difficulty, they leave the tip alone.
+        let mut submitting = JoinSet::new();
+        for (index, mut miner) in miners.drain(..).enumerate() {
+            submitting.spawn(async move {
+                let mut waits = Vec::new();
+                tokio::time::sleep(Duration::from_millis(index as u64 % 500)).await;
+                for _ in 0..ROUNDS {
+                    let job = miner.job.clone().unwrap();
+                    let params = json!(["x", job[0], "00000000", "00000001", "00000000"]);
+                    let sent = Instant::now();
+                    let answer = miner.call("mining.submit", params).await;
+                    waits.push(sent.elapsed());
+                    assert!(answer["error"].is_array(), "{answer}");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                (miner, waits)
+            });
+        }
+        let (mut miners, waits): (Vec<_>, Vec<_>) = submitting.join_all().await.into_iter().unzip();
+        let mut waits = waits.into_iter().flatten().collect::<Vec<_>>();
+        waits.sort();
+        let slow = waits[waits.len() * 99 / 100];
+        println!(
+            "{} shares: median {:?}, 99% within {slow:?}, slowest {:?}",
+            waits.len(),
+            waits[waits.len() / 2],
+            waits.last().unwrap()
+        );
+        assert!(slow < Duration::from_millis(500), "{slow:?}");
+
+        for _ in 0..5 {
+            let params = miners[0].solve(0).1;
+            let height = node.lock().await.status().height;
+            let sent = Instant::now();
+            let accepted = miners[0].call("mining.submit", params).await;
+            assert_eq!(accepted["result"], json!(true), "{accepted}");
+            assert_eq!(node.lock().await.status().height, height + 1);
+            let tip = stratum_previous_hash(&node.lock().await.status().tip);
+            let mut waiting = JoinSet::new();
+            for mut miner in miners.drain(..) {
+                let tip = tip.clone();
+                waiting.spawn(async move {
+                    while miner.job.as_ref().unwrap()[1] != json!(tip) {
+                        miner.receive().await;
+                    }
+                    miner
+                });
+            }
+            miners = waiting.join_all().await;
+            let spread = sent.elapsed();
+            println!("new tip at every miner in {spread:?}");
+            assert!(spread < Duration::from_secs(2), "{spread:?}");
+        }
     }
 
     #[test]
