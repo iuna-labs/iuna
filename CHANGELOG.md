@@ -5,6 +5,23 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.42] - 2026-12-23
+
+### Added
+
+- serve 512 miners and free slots of miners without shares
+- explain Stratum mining on the downloads page
+
+### Tests
+
+- connect the load test's miners in groups
+
+### Maintenance
+
+- unlock the mainnet node wallet at start
+- put basic auth behind the admin IP allowlist
+- refuse an empty admin password
+
 ## [0.6.41] - 2026-12-12
 
 ### Added
