@@ -26,6 +26,14 @@ h2.title { font: 400 clamp(30px, 3.4vw, 40px)/1.12 var(--display); margin: 6px 0
 .build { display: grid; grid-template-columns: 1fr 1.1fr; gap: 48px; align-items: start; margin-top: 88px; padding-top: 24px; border-top: 1px solid var(--ink); }
 .build h2 { font: 400 25px var(--display); margin: 0 0 8px; }
 .build p { color: var(--ink-2); margin: 0; }
+.build h3 { font: 400 20px var(--display); margin: 0 0 10px; }
+.build .hint + h3 { margin-top: 40px; }
+.build p.lead-in { margin-bottom: 18px; }
+.steps { margin: 0 0 18px; padding-left: 22px; }
+.steps li { padding-left: 4px; }
+.steps li + li { margin-top: 6px; }
+.steps b { font-weight: 500; }
+.build p.hint { margin-top: 14px; font-size: 16px; }
 pre { margin: 0; overflow-x: auto; padding: 18px 20px; border-radius: 10px; background: var(--ink); color: #e8e2cc; }
 pre code { background: none; padding: 0; color: inherit; font-size: 15px; line-height: 1.8; }
 
@@ -34,7 +42,7 @@ pre code { background: none; padding: 0; color: inherit; font-size: 15px; line-h
 
 @media (max-width: 880px) {
   .intro { padding: 40px 0 40px; }
-  .wallet, .build { grid-template-columns: 1fr; }
+  .wallet, .build { grid-template-columns: minmax(0, 1fr); }
   .wallet { padding: 22px 26px; gap: 16px; }
   .files th:nth-child(2), .files td.size { display: none; }
   .files .btn { padding: 10px 16px; }

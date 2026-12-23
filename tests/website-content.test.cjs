@@ -184,6 +184,13 @@ test('downloads page lists the release artifacts and the source build', () => {
   const downloads = content('www/downloads.html');
 
   assert.match(downloads, /cargo run --release/);
+  assert.match(downloads, /<h2>Mine with your own hardware<\/h2>/);
+  // The public pool's terms are the ones its deployment sets.
+  const pool = JSON.parse(content('config/deployment.yml').match(/pool\.json: \|\n\s*(\{.*\})/)[1]);
+  assert.match(downloads, /stratum\+tcp:\/\/stratum\.jhx\.app\nPort +3333\n/);
+  assert.deepEqual([pool.enabled, pool.port, pool.mode], [true, 3333, 'fpps']);
+  assert.ok(downloads.includes(`less a ${pool.fee_basis_points / 100}% fee`));
+  assert.ok(downloads.includes(`automatic from ${pool.payout_threshold / 100_000_000} IUNA`));
   assert.doesNotMatch(downloads, /iuna-mainnet-candidate/);
   assert.match(downloads, /Release v\$\{IUNA_VERSION\}/);
   assert.match(downloads, /<tbody data-download-rows>/);

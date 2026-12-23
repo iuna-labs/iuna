@@ -87,6 +87,34 @@
       </p>
     </section>
 
+    <section class="build" id="mine">
+      <div>
+        <span class="label">Stratum mining</span>
+        <h2>Mine with your own hardware</h2>
+        <p>Heartbeats, iuna's proof-of-work blocks, can be mined with SHA-256 mining hardware that speaks Stratum v1, such as a Bitaxe. Let your own node hand out the work, which keeps mining spread out, or start right away on the public pool.</p>
+      </div>
+      <div>
+        <h3>On your own node</h3>
+        <ol class="steps">
+          <li>Run a node, create its wallet and let it sync.</li>
+          <li>On the <b>Pool</b> screen, choose <b>Solo</b> and open the pool.</li>
+          <li>Enter these settings on your miner:</li>
+        </ol>
+        <pre><code>URL       stratum+tcp://&lt;your node's IP&gt;
+Port      3333
+User      &lt;your iuna address&gt;.&lt;worker name&gt;
+Password  anything</code></pre>
+        <p class="hint">In solo mode, a block your miner finds pays your address directly, less the fee set on your node. Open the port to your local network only.</p>
+        <h3>On the public pool</h3>
+        <p class="lead-in">No node needed, only an iuna address from any wallet.</p>
+        <pre><code>URL       stratum+tcp://stratum.jhx.app
+Port      3333
+User      &lt;your iuna address&gt;.&lt;worker name&gt;
+Password  anything</code></pre>
+        <p class="hint">You earn for every accepted share (FPPS), whether or not the pool finds a block, less a 1.5% fee. Payouts are automatic from 1 IUNA.</p>
+      </div>
+    </section>
+
     <section class="build">
       <div>
         <span class="label">From source</span>
