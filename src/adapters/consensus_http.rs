@@ -169,6 +169,16 @@ pub struct PoolSettingsRequest {
     /// Kept as it is when left out.
     #[serde(default)]
     pub payout_threshold: Option<Amount>,
+    /// The public status page's port. Left out it stays as it is; `null` switches the page off.
+    #[serde(default, deserialize_with = "given")]
+    pub stats_port: Option<Option<u16>>,
+}
+
+/// Tells a field that is `null` from one that is left out.
+fn given<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<u16>>, D::Error> {
+    Option::<u16>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2986,6 +2996,14 @@ async fn set_pool_settings(
             "the pool port must differ from the P2P port",
         ));
     }
+    let saved = state.pool.preference();
+    let stats_port = request.stats_port.unwrap_or(saved.stats_port);
+    if stats_port == Some(state.p2p_runtime_addr.port()) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "the status page port must differ from the P2P port",
+        ));
+    }
     state
         .pool
         .set_preference(PoolPreference {
@@ -2993,9 +3011,8 @@ async fn set_pool_settings(
             port: request.port,
             mode: request.mode,
             fee_basis_points: request.fee_basis_points,
-            payout_threshold: request
-                .payout_threshold
-                .unwrap_or(state.pool.preference().payout_threshold),
+            payout_threshold: request.payout_threshold.unwrap_or(saved.payout_threshold),
+            stats_port,
         })
         .map_err(|error| api_error(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
     Ok(Json(state.pool.view()))
@@ -4366,6 +4383,25 @@ mod tests {
                 }),
                 StatusCode::BAD_REQUEST,
             ),
+            // The status page needs a port of its own.
+            (
+                serde_json::json!({
+                    "enabled": true, "port": 3333, "fee_basis_points": 0, "stats_port": 3333,
+                }),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!({
+                    "enabled": true, "port": 3333, "fee_basis_points": 0, "stats_port": 9444,
+                }),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!({
+                    "enabled": true, "port": 3333, "fee_basis_points": 0, "stats_port": 0,
+                }),
+                StatusCode::BAD_REQUEST,
+            ),
         ] {
             assert_eq!(post(&state, body).await.unwrap().status(), status);
         }
@@ -4398,6 +4434,7 @@ mod tests {
                 mode: PoolMode::Solo,
                 fee_basis_points: 150,
                 payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
+                stats_port: None,
             }
         );
 
@@ -4416,6 +4453,26 @@ mod tests {
             assert_eq!(
                 (saved.mode, saved.payout_threshold),
                 (PoolMode::Fpps, 50_000_000)
+            );
+        }
+
+        // The status page's port is kept when left out, and null switches the page off.
+        for (port, saved) in [
+            (Some(serde_json::json!(3335)), Some(3335)),
+            (None, Some(3335)),
+            (Some(serde_json::Value::Null), None),
+        ] {
+            let mut body =
+                serde_json::json!({ "enabled": false, "port": 3334, "fee_basis_points": 150 });
+            if let Some(port) = port {
+                body["stats_port"] = port;
+            }
+            assert_eq!(post(&state, body).await.unwrap().status(), StatusCode::OK);
+            assert_eq!(
+                consensus_local_state::load_pool(directory.path())
+                    .unwrap()
+                    .stats_port,
+                saved
             );
         }
 

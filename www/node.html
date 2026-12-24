@@ -1513,6 +1513,7 @@
             <label>Mode<select x-model="poolForm.mode" @change="poolForm.dirty = true"><option value="solo">Solo</option><option value="fpps">FPPS</option></select></label>
             <label>Fee for this node (%)<input x-model="poolForm.feePercent" @input="poolForm.dirty = true" type="number" min="0" max="100" step="0.01" required></label>
             <label x-show="poolForm.mode === 'fpps'">Payout threshold (IUNA)<input x-model="poolForm.threshold" @input="poolForm.dirty = true" inputmode="decimal" autocomplete="off" required></label>
+            <label>Status page port<input x-model="poolForm.statsPort" @input="poolForm.dirty = true" inputmode="numeric" autocomplete="off" placeholder="Off"></label>
             <button class="primary" type="submit" :disabled="poolForm.busy || !pool" x-text="poolForm.busy ? 'Saving…' : 'Save'"></button>
           </form>
           <div class="grid mining-stats">
@@ -1528,6 +1529,9 @@
             <p>Set the miner's pool to <code x-text="poolUrl()"></code>.</p>
             <p>User: the iuna address the miner's <span x-text="pool?.mode === 'fpps' ? 'earnings' : 'blocks'"></span> should pay, optionally followed by a worker name, for example <code x-text="`${status.wallet_receive_address || '<your iuna address>'}.bitaxe`"></code>. Password: anything.</p>
             <p>The port must be reachable from the miner; on a router or firewall, open it to your local network only.</p>
+            <p x-show="!pool?.stats_port">Give the status page a port, for example 3334, to publish a page and a read-only API with the pool's figures for your miners.</p>
+            <p x-show="pool?.stats_listening">Public status page and API: <code x-text="poolStatsUrl()"></code>. It shows the pool's figures and, to anyone who enters an address, that miner's. It never shows IP addresses or worker names.</p>
+            <p x-show="pool?.stats_error" x-text="pool?.stats_error"></p>
           </div>
           <div class="mining-runtime" :class="{active: poolStateClass() === 'good'}" role="status"><span class="mining-runtime-dot" aria-hidden="true"></span><span x-text="pool?.error || pool?.work_error || (pool?.listening ? `Listening on ${pool.listening}` : (pool?.enabled ? 'Starting…' : 'The pool is closed'))"></span></div>
         </article>

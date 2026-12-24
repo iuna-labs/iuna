@@ -191,6 +191,13 @@ test('downloads page lists the release artifacts and the source build', () => {
   assert.deepEqual([pool.enabled, pool.port, pool.mode], [true, 3333, 'fpps']);
   assert.ok(downloads.includes(`less a ${pool.fee_basis_points / 100}% fee`));
   assert.ok(downloads.includes(`automatic from ${pool.payout_threshold / 100_000_000} IUNA`));
+  // Its status page is public at the same host name, through the ingress only.
+  const deployment = content('config/deployment.yml');
+  assert.equal(pool.stats_port, 3334);
+  assert.match(downloads, /href="https:\/\/stratum\.jhx\.app\/"/);
+  assert.match(deployment, /- host: stratum\.jhx\.app\n[\s\S]*?name: iuna-pool-stats\n\s*port:\n\s*number: 3334\n/);
+  assert.doesNotMatch(deployment.match(/\n  name: iuna\n[\s\S]*?\n---/)[0], /3334/);
+  assert.match(content('nginx.conf'), /location = \/pool\.html \{\s*return 404;/);
   assert.doesNotMatch(downloads, /iuna-mainnet-candidate/);
   assert.match(downloads, /Release v\$\{IUNA_VERSION\}/);
   assert.match(downloads, /<tbody data-download-rows>/);
@@ -769,7 +776,7 @@ test('the pool screen saves its fee in basis points and reports what the node do
   app.applyPool(view({ enabled: false, fee_basis_points: 0 }));
   app.poolForm.feePercent = '1,25';
   await app.savePool(true);
-  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ path: '/api/pool', body: { enabled: true, port: 3333, mode: 'solo', fee_basis_points: 125, payout_threshold: 100_000_000 } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ path: '/api/pool', body: { enabled: true, port: 3333, mode: 'solo', fee_basis_points: 125, payout_threshold: 100_000_000, stats_port: null } }]);
   assert.equal(app.poolFeeLabel(), '1.25%');
   app.applyPool(view({ enabled: false, fee_basis_points: 125 }));
   for (const fee of ['-1', '100.01', '0.001', 'x', '', '  ']) {
@@ -809,10 +816,23 @@ test('the pool screen saves its fee in basis points and reports what the node do
   assert.equal(posted.length, 1, 'invalid thresholds are not sent');
   app.poolForm.threshold = '0,5';
   await app.savePool(true);
-  assert.deepEqual(JSON.parse(JSON.stringify(posted.at(-1).body)), { enabled: true, port: 3333, mode: 'fpps', fee_basis_points: 200, payout_threshold: 50_000_000 });
+  assert.deepEqual(JSON.parse(JSON.stringify(posted.at(-1).body)), { enabled: true, port: 3333, mode: 'fpps', fee_basis_points: 200, payout_threshold: 50_000_000, stats_port: null });
   assert.equal(app.poolModeLabel(), 'FPPS');
   assert.equal(app.poolPaysPerShare(), true);
   assert.equal(app.poolForm.threshold, '0.5');
+  // The status page has a port of its own; an empty field switches it off.
+  const sent = posted.length;
+  for (const port of ['0', '65536', '1.5', '3333', '3334e']) {
+    app.poolForm.statsPort = port;
+    await app.savePool(true);
+  }
+  assert.equal(posted.length, sent, 'invalid status page ports are not sent');
+  app.poolForm.statsPort = '3334';
+  await app.savePool(true);
+  assert.equal(posted.at(-1).body.stats_port, 3334);
+  app.applyPool(view({ stats_port: 3334 }));
+  assert.equal(app.poolForm.statsPort, '3334');
+  assert.match(app.poolStatsUrl(), /^http:\/\/.*:3334\/$/);
   // Back in solo mode, the panel stays while miners are still owed.
   app.applyPool(view({ accounts: [{ address: 'ab'.repeat(32), unpaid: 5, paid: 0 }] }));
   assert.equal(app.poolForm.mode, 'solo');

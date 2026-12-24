@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>iuna mining pool</title>
+  <link rel="icon" href="data:,">
+  <!-- The public status page of a node's mining pool, embedded in the node binary and served on the
+       pool's status page port. Self-contained: it loads nothing but the pool's two public routes. -->
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f4f4f2, #111112);
+      --panel: light-dark(#ffffff, #1a1a1c);
+      --line: light-dark(#e6e6e1, #2c2c2f);
+      --line-strong: light-dark(#d2d2cb, #434348);
+      --text: light-dark(#111110, #f0f0ee);
+      --muted: light-dark(#6b6b65, #a3a3a0);
+      --accent: light-dark(#c4381b, #ff7a5c);
+      --positive: light-dark(#237a4b, #5fc78d);
+      --amber: light-dark(#8f5c06, #e0ad4f);
+      --danger: light-dark(#b3261e, #ff8a80);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { width: min(960px, 100%); margin: 0 auto; padding: 24px 16px 48px; }
+    header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 20px; }
+    h1 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 20px; letter-spacing: -.02em; }
+    h1 svg { width: 24px; height: 24px; color: var(--accent); }
+    h2 { margin: 0 0 12px; font-size: 15px; }
+    p { margin: 0 0 12px; color: var(--muted); }
+    section { margin-bottom: 16px; border: 1px solid var(--line); border-radius: 18px; padding: 18px 20px; background: var(--panel); }
+    #state { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+    #state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    #state.good { color: var(--positive); }
+    #state.warn { color: var(--amber); }
+    #state.bad { color: var(--danger); }
+    dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 16px; margin: 0; }
+    dt { color: var(--muted); font-size: 13px; }
+    dd { margin: 2px 0 0; overflow-wrap: anywhere; font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .connect { grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; }
+    .connect dd { margin: 0; font: 13px/21px var(--mono); }
+    form { display: flex; flex-wrap: wrap; gap: 8px; }
+    label { flex: 1 1 100%; color: var(--muted); font-size: 13px; }
+    input { flex: 1 1 280px; min-width: 0; border: 1px solid var(--line-strong); border-radius: 10px; padding: 7px 10px; background: var(--bg); color: var(--text); font: 13px/20px var(--mono); }
+    button { border: 0; border-radius: 999px; padding: 7px 18px; background: var(--text); color: var(--bg); font: inherit; font-weight: 600; cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    #miner { margin-top: 18px; }
+    #miner-message { margin: 12px 0 0; }
+    .scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th { color: var(--muted); font-size: 13px; font-weight: 500; text-align: left; }
+    th, td { padding: 7px 12px 7px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    tbody tr:last-child td { border-bottom: 0; }
+    td.hash { font: 12.5px var(--mono); }
+    #payouts, #miner-blocks { margin-top: 18px; }
+    footer { color: var(--muted); font-size: 13px; }
+    footer a { color: inherit; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="9.4" cy="7.6" r="2.8" fill="currentColor"></circle><path d="M9.4 13v7.1c0 3.7 2.9 6.4 6.6 6.4s6.6-2.7 6.6-6.4V13" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>iuna mining pool</h1>
+    <span id="state" class="warn" role="status">Loading</span>
+  </header>
+  <noscript><p>This page reads live data from the pool and needs JavaScript.</p></noscript>
+  <main>
+    <section>
+      <dl id="pool-stats"></dl>
+    </section>
+    <section>
+      <h2>Your miner</h2>
+      <form id="lookup">
+        <label for="address">The iuna address you mine with</label>
+        <input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="64 hexadecimal characters" required>
+        <button type="submit">Show</button>
+      </form>
+      <p id="miner-message" role="status" hidden></p>
+      <div id="miner" hidden>
+        <dl id="miner-stats"></dl>
+        <div id="miner-blocks" class="scroll" hidden>
+          <table><thead><tr><th>Block found</th><th>Hash</th><th>Result</th><th>Found</th></tr></thead><tbody id="miner-block-rows"></tbody></table>
+        </div>
+        <div id="payouts" class="scroll" hidden>
+          <table><thead><tr><th>Payout</th><th>Transaction</th><th>Status</th><th>Sent</th></tr></thead><tbody id="payout-rows"></tbody></table>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2>Connect a miner</h2>
+      <p id="terms"></p>
+      <dl class="connect">
+        <dt>URL</dt><dd id="stratum-url"></dd>
+        <dt>User</dt><dd>&lt;your iuna address&gt;.&lt;worker name&gt;</dd>
+        <dt>Password</dt><dd>anything</dd>
+      </dl>
+    </section>
+    <section>
+      <h2>Blocks found</h2>
+      <p id="no-blocks">No blocks found since the node started.</p>
+      <div id="blocks" class="scroll" hidden>
+        <table><thead><tr><th>Heartbeat</th><th>Hash</th><th>Result</th><th>Found</th></tr></thead><tbody id="block-rows"></tbody></table>
+      </div>
+    </section>
+  </main>
+  <footer>Build your own: <a href="/api/public/pool">/api/public/pool</a> and /api/public/pool/miners/&lt;address&gt; answer in JSON. <span id="network"></span></footer>
+  <script>
+    "use strict";
+    const REFRESH_MS = 15000;
+    const byId = (id) => document.getElementById(id);
+
+    function scaled(value, units) {
+      let unit = 0;
+      while (value >= 1000 && unit < units.length - 1) {
+        value /= 1000;
+        unit += 1;
+      }
+      return `${value.toFixed(value >= 100 || unit === 0 ? 0 : 1)}${units[unit]}`;
+    }
+    const hashrate = (value) => scaled(Number(value) || 0, [" H/s", " kH/s", " MH/s", " GH/s", " TH/s", " PH/s", " EH/s"]);
+    function difficulty(value) {
+      if (!(value > 0)) return "—";
+      return value < 1 ? value.toPrecision(3) : scaled(value, ["", "k", "M", "G", "T", "P", "E"]);
+    }
+    const iuna = (units) => `${(Number(units) / 1e8).toLocaleString("en", { maximumFractionDigits: 8 })} IUNA`;
+    const time = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString() : "—";
+    const short = (text) => `${text.slice(0, 10)}…${text.slice(-6)}`;
+
+    // Everything from the pool goes in as text, never as markup.
+    function stats(list, entries) {
+      list.replaceChildren(...entries.map(([label, value]) => {
+        const group = document.createElement("div");
+        const term = document.createElement("dt");
+        const detail = document.createElement("dd");
+        term.textContent = label;
+        detail.textContent = value;
+        group.append(term, detail);
+        return group;
+      }));
+    }
+    function rows(body, records) {
+      body.replaceChildren(...records.map((cells) => {
+        const row = document.createElement("tr");
+        for (const cell of cells) {
+          const data = row.insertCell();
+          if (cell.hash) {
+            data.className = "hash";
+            data.title = cell.hash;
+            data.textContent = short(cell.hash);
+          } else {
+            data.textContent = cell;
+          }
+        }
+        return row;
+      }));
+    }
+
+    function setState(kind, label) {
+      byId("state").className = kind;
+      byId("state").textContent = label;
+    }
+
+    // How a mode pays. A mode this page does not know yet still shows its name and fee.
+    const MODES = {
+      solo: {
+        label: "Solo",
+        terms: (fee) => `You mine your own blocks: one your miner finds pays your address directly, less a ${fee} fee. Between blocks you earn nothing.`,
+      },
+      fpps: {
+        label: "FPPS",
+        terms: (fee, threshold) => `You earn for every accepted share, whether or not the pool finds a block, less a ${fee} fee. Payouts are automatic from ${threshold}.`,
+      },
+    };
+    const blockRows = (blocks) => blocks.map((block) => [
+      `#${block.height}`,
+      { hash: block.block_hash },
+      block.result[0].toUpperCase() + block.result.slice(1),
+      time(block.found_at),
+    ]);
+    // A share of difficulty D stands for about D × 2^32 hashes, and a block is one of the network's.
+    function blockTime(rate) {
+      const seconds = poolView.network_difficulty * 2 ** 32 / rate;
+      if (!(seconds > 0) || !Number.isFinite(seconds)) return "—";
+      for (const [size, unit] of [[31557600, "year"], [86400, "day"], [3600, "hour"], [60, "minute"]]) {
+        if (seconds >= size) {
+          const count = Number((seconds / size).toPrecision(2));
+          return `${count.toLocaleString("en")} ${unit}${count === 1 ? "" : "s"}`;
+        }
+      }
+      return "under a minute";
+    }
+
+    let poolView = { mode: "solo", network_difficulty: null };
+    function showPool(pool) {
+      poolView = pool;
+      const fpps = pool.mode === "fpps";
+      const terms = MODES[pool.mode] || { label: pool.mode.toUpperCase(), terms: (fee) => `This pool keeps a ${fee} fee.` };
+      const fee = `${pool.fee_basis_points / 100}%`;
+      if (!pool.open) setState("bad", "Closed");
+      else if (!pool.has_work) setState("warn", "Waiting for work");
+      else setState("good", "Open");
+      stats(byId("pool-stats"), [
+        ["Pool hashrate", hashrate(pool.hashrate)],
+        ["Miners", String(pool.miners)],
+        ["Network difficulty", difficulty(pool.network_difficulty)],
+        ["Mode", terms.label],
+        ["Fee", fee],
+        ...(fpps ? [["Payout from", iuna(pool.payout_threshold)]] : []),
+      ]);
+      byId("terms").textContent = terms.terms(fee, iuna(pool.payout_threshold));
+      // Opened on the pool's own computer, the page does not know the address miners need.
+      const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+      byId("stratum-url").textContent = `stratum+tcp://${local ? "<this computer's IP>" : location.hostname}:${pool.stratum_port}`;
+      byId("network").textContent = `Network: ${pool.network}.`;
+      rows(byId("block-rows"), blockRows(pool.blocks));
+      byId("blocks").hidden = pool.blocks.length === 0;
+      byId("no-blocks").hidden = pool.blocks.length > 0;
+    }
+
+    function showMiner(miner) {
+      // A pool that went from FPPS to solo still pays what it owes.
+      const earns = poolView.mode === "fpps" || miner.unpaid > 0 || miner.paid > 0;
+      stats(byId("miner-stats"), [
+        ["Hashrate", hashrate(miner.hashrate)],
+        ["Connections", String(miner.connections)],
+        ["Accepted shares", miner.accepted.toLocaleString("en")],
+        ["Rejected or stale", (miner.rejected + miner.stale).toLocaleString("en")],
+        ["Best share", difficulty(miner.best_share)],
+        ["Last share", time(miner.last_share_at)],
+        ...(poolView.mode === "solo" ? [["Expected time per block", blockTime(miner.hashrate)]] : []),
+        ...(earns ? [["Owed", iuna(miner.unpaid)], ["Paid", iuna(miner.paid)]] : []),
+      ]);
+      rows(byId("miner-block-rows"), blockRows(miner.blocks));
+      byId("miner-blocks").hidden = miner.blocks.length === 0;
+      const labels = { pending: "Pending", confirmed: "Confirmed", dropped: "Dropped, owed again" };
+      rows(byId("payout-rows"), miner.payouts.map((payout) => [
+        iuna(payout.amount),
+        { hash: payout.transaction },
+        labels[payout.status] || payout.status,
+        time(payout.paid_at),
+      ]));
+      byId("payouts").hidden = miner.payouts.length === 0;
+    }
+
+    function minerMessage(text) {
+      byId("miner-message").textContent = text;
+      byId("miner-message").hidden = !text;
+      if (text) byId("miner").hidden = true;
+    }
+
+    // The address lives in the page's fragment: it can be bookmarked and is not sent with the page.
+    function chosenAddress() {
+      let address = location.hash.slice(1);
+      try {
+        address = decodeURIComponent(address);
+      } catch {
+        // Not an encoded address; as it stands it is refused below.
+      }
+      return address.trim().toLowerCase();
+    }
+
+    async function refreshMiner() {
+      const address = chosenAddress();
+      if (!address) {
+        minerMessage("");
+        byId("miner").hidden = true;
+        return;
+      }
+      if (!/^[0-9a-f]{64}$/.test(address)) {
+        minerMessage("An iuna address is 64 hexadecimal characters, without the worker name.");
+        return;
+      }
+      try {
+        const response = await fetch(`/api/public/pool/miners/${address}`);
+        const miner = response.ok ? await response.json() : null;
+        // Another address was chosen meanwhile.
+        if (address !== chosenAddress()) return;
+        if (response.status === 404) {
+          minerMessage("The pool does not know this address. A miner shows up here once it connects.");
+        } else if (!miner) {
+          minerMessage("The pool did not answer. Trying again shortly.");
+        } else {
+          showMiner(miner);
+          minerMessage("");
+          byId("miner").hidden = false;
+        }
+      } catch {
+        if (address === chosenAddress()) minerMessage("The pool did not answer. Trying again shortly.");
+      }
+    }
+
+    async function refresh() {
+      try {
+        const response = await fetch("/api/public/pool");
+        if (!response.ok) throw new Error(String(response.status));
+        showPool(await response.json());
+      } catch {
+        setState("bad", "Unavailable");
+      }
+      await refreshMiner();
+    }
+
+    byId("lookup").addEventListener("submit", (event) => {
+      event.preventDefault();
+      // People paste the whole Stratum user name.
+      const address = byId("address").value.trim().split(".")[0];
+      byId("address").value = address;
+      if (chosenAddress() === address.toLowerCase()) refreshMiner();
+      else location.hash = encodeURIComponent(address);
+    });
+    window.addEventListener("hashchange", () => {
+      byId("address").value = chosenAddress();
+      refreshMiner();
+    });
+    byId("address").value = chosenAddress();
+    (async function loop() {
+      if (!document.hidden) await refresh();
+      setTimeout(loop, REFRESH_MS);
+    })();
+  </script>
+</body>
+</html>

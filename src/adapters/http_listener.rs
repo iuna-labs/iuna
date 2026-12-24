@@ -4,10 +4,11 @@
 //! that makes no progress.
 
 use std::{
+    collections::HashMap,
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex as StdMutex},
     task::{Context, Poll},
     time::Duration,
 };
@@ -23,6 +24,10 @@ use tokio::{
 pub const MAX_PUBLIC_HTTP_CONNECTIONS: usize = 256;
 /// Open connections on the operator API, which serves the local UI.
 pub const MAX_OPERATOR_HTTP_CONNECTIONS: usize = 128;
+/// Open connections on the mining pool's public status page.
+pub const MAX_POOL_STATS_CONNECTIONS: usize = 128;
+/// And from one IP address: the page is often published without a proxy that limits anything.
+pub const MAX_POOL_STATS_PER_IP: usize = 16;
 /// A connection that neither reads nor writes a byte for this long is closed. It also bounds how
 /// long a client may take to send its headers. Requests answer well within it.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -32,6 +37,7 @@ const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
 pub struct AdmittedListener {
     listener: TcpListener,
     permits: Arc<Semaphore>,
+    per_ip: Option<Arc<IpSlots>>,
     idle_timeout: Duration,
 }
 
@@ -40,8 +46,65 @@ impl AdmittedListener {
         Self {
             listener,
             permits: Arc::new(Semaphore::new(max_connections)),
+            per_ip: None,
             idle_timeout: IDLE_TIMEOUT,
         }
+    }
+
+    /// Also caps the connections of one IP address. Loopback and private addresses are exempt: a
+    /// reverse proxy there brings all its clients in from one address.
+    pub fn with_per_ip_limit(mut self, limit: usize) -> Self {
+        self.per_ip = Some(Arc::new(IpSlots {
+            limit,
+            open: StdMutex::default(),
+        }));
+        self
+    }
+}
+
+struct IpSlots {
+    limit: usize,
+    open: StdMutex<HashMap<IpAddr, usize>>,
+}
+
+impl IpSlots {
+    /// A slot for the address, or `None` when it has none left.
+    fn acquire(self: &Arc<Self>, ip: IpAddr) -> Option<IpSlot> {
+        let mut open = self.open.lock().expect("HTTP slots lock poisoned");
+        let count = open.entry(ip).or_default();
+        if *count >= self.limit && !is_local(ip) {
+            return None;
+        }
+        *count += 1;
+        Some(IpSlot {
+            slots: Arc::clone(self),
+            ip,
+        })
+    }
+}
+
+/// One open connection of an address, given back when dropped.
+struct IpSlot {
+    slots: Arc<IpSlots>,
+    ip: IpAddr,
+}
+
+impl Drop for IpSlot {
+    fn drop(&mut self) {
+        let mut open = self.slots.open.lock().expect("HTTP slots lock poisoned");
+        if let Some(count) = open.get_mut(&self.ip) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.ip);
+            }
+        }
+    }
+}
+
+fn is_local(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
     }
 }
 
@@ -63,10 +126,18 @@ impl axum::serve::Listener for AdmittedListener {
             let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
                 continue;
             };
+            let ip_slot = match &self.per_ip {
+                Some(slots) => match slots.acquire(address.ip()) {
+                    Some(slot) => Some(slot),
+                    None => continue,
+                },
+                None => None,
+            };
             return (
                 AdmittedStream {
                     stream,
                     _permit: permit,
+                    _ip_slot: ip_slot,
                     idle_timeout: self.idle_timeout,
                     deadline: Box::pin(tokio::time::sleep(self.idle_timeout)),
                 },
@@ -84,6 +155,7 @@ impl axum::serve::Listener for AdmittedListener {
 pub struct AdmittedStream {
     stream: TcpStream,
     _permit: OwnedSemaphorePermit,
+    _ip_slot: Option<IpSlot>,
     idle_timeout: Duration,
     deadline: Pin<Box<Sleep>>,
 }
@@ -242,6 +314,28 @@ mod tests {
         let (_listener, (mut stream, _)) = accepting.await.unwrap();
         admitted.write_all(b"x").await.unwrap();
         assert_eq!(stream.read(&mut byte).await.unwrap(), 1);
+    }
+
+    #[test]
+    fn one_public_address_gets_its_slots_and_a_local_proxy_as_many_as_it_needs() {
+        let slots = Arc::new(IpSlots {
+            limit: 2,
+            open: StdMutex::default(),
+        });
+        let public = "203.0.113.9".parse().unwrap();
+        let first = slots.acquire(public).unwrap();
+        let _second = slots.acquire(public).unwrap();
+        assert!(slots.acquire(public).is_none());
+        assert!(slots.acquire("203.0.113.10".parse().unwrap()).is_some());
+        drop(first);
+        assert!(slots.acquire(public).is_some());
+
+        let proxy = "10.42.0.7".parse().unwrap();
+        let held = (0..5)
+            .map(|_| slots.acquire(proxy).unwrap())
+            .collect::<Vec<_>>();
+        drop(held);
+        assert!(!slots.open.lock().unwrap().contains_key(&proxy));
     }
 
     #[tokio::test]

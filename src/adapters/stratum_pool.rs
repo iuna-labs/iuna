@@ -34,10 +34,13 @@ use crate::{
     },
     app::consensus_node::{Node, PreparedHeartbeat, minimum_relay_fee},
     app::pool_policy::{
-        PAYOUT_CONFIRMATIONS, PoolLedger, PoolMode, PoolPayout, parse_worker, share_credit,
+        PAYOUT_CONFIRMATIONS, PoolAccount, PoolLedger, PoolMode, PoolPayout, parse_worker,
+        share_credit,
     },
     app::wallet_commands::{Wallet, max_transaction_inputs, transaction_size},
-    consensus::{Address, Amount, Hash, HeartbeatBlock, Output, PublicKey, chain_params},
+    consensus::{
+        Address, Amount, Hash, HeartbeatBlock, Output, PublicKey, chain_params, expected_target,
+    },
 };
 
 /// BIP320's general-purpose version bits, the ones a miner may roll.
@@ -93,6 +96,10 @@ const MAX_PAYOUT_RECIPIENTS: usize = 64;
 /// The FPPS accounts the operator sees, most owed first.
 const MAX_ACCOUNT_VIEWS: usize = 100;
 
+/// A port that would not open is tried again this often. The pool and its status page change ports
+/// independently, so one may want the port the other is about to release.
+pub(super) const BIND_RETRY: Duration = Duration::from_secs(1);
+
 /// The node key that receives what a reward split leaves: the node wallet's, which exists even
 /// while the wallet is locked.
 pub type PayoutKey = Arc<dyn Fn() -> Option<PublicKey> + Send + Sync>;
@@ -112,6 +119,7 @@ struct PoolShared {
     /// Bumped on every preference change; the server rebinds when the port or switch changed.
     changes: watch::Sender<u64>,
     status: StdMutex<ServerStatus>,
+    stats_status: StdMutex<StatsStatus>,
     miners: StdMutex<BTreeMap<u64, MinerStats>>,
     blocks: StdMutex<VecDeque<FoundBlockView>>,
     /// The network difficulty of the current work, for the operator.
@@ -149,6 +157,13 @@ struct ServerStatus {
     listening: Option<SocketAddr>,
     error: Option<String>,
     work_error: Option<String>,
+}
+
+/// Where the public status page listens, or why it does not.
+#[derive(Clone, Debug, Default)]
+struct StatsStatus {
+    listening: Option<SocketAddr>,
+    error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -216,6 +231,10 @@ pub struct PoolView {
     /// The latest FPPS payouts, newest first.
     pub payouts: Vec<PoolPayout>,
     pub payout_error: Option<String>,
+    /// The public status page's port; none keeps it off.
+    pub stats_port: Option<u16>,
+    pub stats_listening: Option<String>,
+    pub stats_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -296,6 +315,7 @@ impl PoolHandle {
                 preference_path,
                 changes: watch::channel(0).0,
                 status: StdMutex::default(),
+                stats_status: StdMutex::default(),
                 miners: StdMutex::default(),
                 blocks: StdMutex::default(),
                 network_difficulty: StdMutex::default(),
@@ -338,6 +358,12 @@ impl PoolHandle {
     pub fn view(&self) -> PoolView {
         let preference = self.preference();
         let status = self.status();
+        let stats = self
+            .shared
+            .stats_status
+            .lock()
+            .expect("pool status page lock poisoned")
+            .clone();
         let ledger = self.ledger().clone();
         let mut accounts = ledger
             .accounts
@@ -417,7 +443,28 @@ impl PoolHandle {
                 .lock()
                 .expect("pool payout error lock poisoned")
                 .clone(),
+            stats_port: preference.stats_port,
+            stats_listening: stats.listening.map(|address| address.to_string()),
+            stats_error: stats.error,
         }
+    }
+
+    /// Changes whenever the settings do.
+    pub(super) fn changes(&self) -> watch::Receiver<u64> {
+        self.shared.changes.subscribe()
+    }
+
+    pub(super) fn set_stats_status(&self, listening: Option<SocketAddr>, error: Option<String>) {
+        *self
+            .shared
+            .stats_status
+            .lock()
+            .expect("pool status page lock poisoned") = StatsStatus { listening, error };
+    }
+
+    /// The FPPS account of an address in lowercase hex. Unlike the view, it finds every one.
+    pub(super) fn account(&self, address: &str) -> Option<PoolAccount> {
+        self.ledger().accounts.get(address).cloned()
     }
 
     fn status(&self) -> ServerStatus {
@@ -544,8 +591,11 @@ pub async fn run_pool(
                         ..ServerStatus::default()
                     }
                 });
-                if changes.changed().await.is_err() {
-                    return;
+                tokio::select! {
+                    changed = changes.changed() => if changed.is_err() {
+                        return;
+                    },
+                    () = tokio::time::sleep(BIND_RETRY) => {}
                 }
                 continue;
             }
@@ -924,6 +974,7 @@ impl WorkBoard {
                 state.prepared = None;
                 state.jobs.clear();
                 state.built_at = None;
+                self.report_idle().await;
                 continue;
             }
             let elapsed = state.built_at.map(|built| built.elapsed());
@@ -965,10 +1016,32 @@ impl WorkBoard {
         }
     }
 
+    /// Without miners no template says how things stand, so an idle pool reads it off the chain and
+    /// the wallet: what would keep the next miner from getting work.
+    async fn report_idle(&self) {
+        let (height, target) = {
+            let node = self.node.lock().await;
+            let tip = node.chain().tip();
+            (tip.height + 1, expected_target(tip, tip.height + 1))
+        };
+        *self
+            .handle
+            .shared
+            .network_difficulty
+            .lock()
+            .expect("pool difficulty lock poisoned") =
+            target.ok().map(|target| difficulty_of(&target));
+        let error = match (self.payout_key)() {
+            Some(_) => before_activation(height),
+            None => Some(NO_PAYOUT_KEY.to_owned()),
+        };
+        self.handle
+            .update_status(|status| status.work_error = error);
+    }
+
     /// The node's next block, if Stratum may mine it.
     async fn prepare(&self) -> Result<PreparedWork> {
-        let miner_public_key = (self.payout_key)()
-            .context("create the node wallet first: the pool's share is paid to it")?;
+        let miner_public_key = (self.payout_key)().context(NO_PAYOUT_KEY)?;
         let work = self
             .node
             .lock()
@@ -976,11 +1049,8 @@ impl WorkBoard {
             .prepare_next()
             .context("preparing pool work")?;
         let height = work.parent().height + 1;
-        if height < chain_params().stratum_pow_height {
-            anyhow::bail!(
-                "Stratum mining starts at Heartbeat {}; the next is {height}",
-                chain_params().stratum_pow_height
-            );
+        if let Some(error) = before_activation(height) {
+            anyhow::bail!(error);
         }
         let timestamp = work.timestamp(unix_time_secs())?;
         Ok(PreparedWork {
@@ -1065,6 +1135,15 @@ impl WorkBoard {
     async fn current_tip(&self) -> Option<Hash> {
         self.state.lock().await.tip
     }
+}
+
+const NO_PAYOUT_KEY: &str = "create the node wallet first: the pool's share is paid to it";
+
+/// Why the pool has no work yet when the next Heartbeat is below activation.
+fn before_activation(height: u64) -> Option<String> {
+    let activation = chain_params().stratum_pow_height;
+    (height < activation)
+        .then(|| format!("Stratum mining starts at Heartbeat {activation}; the next is {height}"))
 }
 
 /// A job as one connection was sent it, under its own ID and at the difficulty then in force.
@@ -1876,6 +1955,44 @@ fn unix_time_secs() -> u64 {
 
 const _: () = assert!(EXTRANONCE1_BYTES + EXTRANONCE2_BYTES == 8);
 
+/// A closed pool with two connections of `address`, one that has not authorized, a refused block
+/// and FPPS credit, for the status page's tests.
+#[cfg(test)]
+pub(super) fn test_pool(address: Address, credit: u128) -> PoolHandle {
+    let handle = PoolHandle::default();
+    let connection = |address: Option<Address>, accepted, last_share_at| MinerStats {
+        worker: "garage".to_owned(),
+        address,
+        user_agent: "secret-device".to_owned(),
+        remote: "203.0.113.9:4000".parse().unwrap(),
+        connected_at: 1,
+        difficulty: 1.0,
+        accepted,
+        rejected: 0,
+        stale: 0,
+        best_share: 1.0,
+        last_share_at,
+        window: VecDeque::new(),
+        connected: Instant::now(),
+    };
+    handle.shared.miners.lock().unwrap().extend([
+        (1, connection(Some(address), 2, Some(20))),
+        (2, connection(Some(address), 3, Some(10))),
+        (3, connection(None, 0, None)),
+    ]);
+    handle.record_block(FoundBlockView {
+        height: 9,
+        block_hash: "cd".repeat(32),
+        worker: "garage".to_owned(),
+        address: hex(&address),
+        found_at: 30,
+        result: "database path /home/operator".to_owned(),
+    });
+    handle.set_payout_error(Some("database path".to_owned()));
+    handle.credit(&address, credit);
+    handle
+}
+
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha256};
@@ -2100,6 +2217,7 @@ mod tests {
                 mode,
                 fee_basis_points,
                 payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
+                stats_port: None,
             },
             Some(directory.path().join("pool.json")),
             limits,
@@ -2122,6 +2240,75 @@ mod tests {
 
     fn pool_address(handle: &PoolHandle) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], handle.preference().port))
+    }
+
+    #[tokio::test]
+    async fn an_idle_pool_reports_the_chain_and_not_its_last_miner() {
+        let (handle, _node, _directory) = pool_on_stratum_heights(0).await;
+        handle.update_status(|status| status.work_error = Some("an old error".to_owned()));
+        for _ in 0..100 {
+            let view = handle.view();
+            if view.work_error.is_none() && view.network_difficulty.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let view = handle.view();
+        assert_eq!(view.work_error, None);
+        assert!(view.network_difficulty.unwrap() > 0.0);
+
+        let activation = chain_params().stratum_pow_height;
+        assert!(
+            before_activation(activation - 1)
+                .unwrap()
+                .contains("starts at")
+        );
+        assert_eq!(before_activation(activation), None);
+    }
+
+    #[tokio::test]
+    async fn an_idle_pool_without_a_node_wallet_says_so() {
+        let (handle, node, _directory) = pool_on_stratum_heights(0).await;
+        let handle = PoolHandle::new(handle.preference(), None);
+        WorkBoard::new(handle.clone(), node, Arc::new(|| None))
+            .report_idle()
+            .await;
+        assert_eq!(handle.view().work_error.as_deref(), Some(NO_PAYOUT_KEY));
+    }
+
+    #[tokio::test]
+    async fn the_pool_and_its_status_page_can_swap_ports() {
+        let (handle, _node, _directory) = pool_on_stratum_heights(0).await;
+        let page = tokio::spawn(crate::adapters::pool_stats::run_pool_stats(handle.clone()));
+        let first = handle.preference().port;
+        let second = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        for (port, stats_port) in [(first, second), (second, first)] {
+            handle
+                .set_preference(PoolPreference {
+                    port,
+                    stats_port: Some(stats_port),
+                    ..handle.preference()
+                })
+                .unwrap();
+            let on = |port: u16| Some(format!("0.0.0.0:{port}"));
+            let moved = async {
+                loop {
+                    let view = handle.view();
+                    if view.listening == on(port) && view.stats_listening == on(stats_port) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(15), moved)
+                .await
+                .unwrap();
+        }
+        page.abort();
     }
 
     #[tokio::test]

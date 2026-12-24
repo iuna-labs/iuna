@@ -137,7 +137,7 @@ window.iunaApp = function iunaApp() {
     pool: null,
     poolError: false,
     // The fee is edited in percent and saved in basis points.
-    poolForm: { enabled: false, port: 3333, mode: "solo", feePercent: "0", threshold: "1", busy: false, dirty: false },
+    poolForm: { enabled: false, port: 3333, mode: "solo", feePercent: "0", threshold: "1", statsPort: "", busy: false, dirty: false },
     heartbeats: [],
     ledgerBlocks: [],
     mempool: { ledger_transactions: [], mining_tickets: [] },
@@ -1056,6 +1056,7 @@ window.iunaApp = function iunaApp() {
       this.poolForm.mode = pool.mode || "solo";
       this.poolForm.feePercent = String(Number(pool.fee_basis_points || 0) / 100);
       this.poolForm.threshold = this.amountLabel(pool.payout_threshold ?? 100_000_000);
+      this.poolForm.statsPort = pool.stats_port ? String(pool.stats_port) : "";
     },
 
     // Saves the form; `enabled` comes from the switch, which saves at once.
@@ -1090,6 +1091,13 @@ window.iunaApp = function iunaApp() {
         refuse("The payout threshold must be at least 0.01 IUNA");
         return;
       }
+      // Empty keeps the public status page off.
+      const statsText = String(this.poolForm.statsPort ?? "").trim();
+      const statsPort = statsText ? Number(statsText) : null;
+      if (statsPort !== null && (!Number.isInteger(statsPort) || statsPort < 1 || statsPort > 65535 || statsPort === port)) {
+        refuse("Status page port must be between 1 and 65535 and differ from the pool port");
+        return;
+      }
       this.poolForm.busy = true;
       try {
         const pool = await this.postJson("/api/pool", {
@@ -1098,6 +1106,7 @@ window.iunaApp = function iunaApp() {
           mode,
           fee_basis_points: basisPoints,
           payout_threshold: threshold,
+          stats_port: statsPort,
         });
         this.poolForm.dirty = false;
         this.poolForm.busy = false;
@@ -1146,6 +1155,12 @@ window.iunaApp = function iunaApp() {
       const host = window.location.hostname;
       const local = !host || host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
       return `stratum+tcp://${local ? "<this computer's IP>" : host}:${this.pool?.port ?? this.poolForm.port}`;
+    },
+
+    // Over https this page came through a proxy, whose name need not reach the status page's port.
+    poolStatsUrl() {
+      if (window.location.protocol === "https:") return `port ${this.pool?.stats_port}`;
+      return `http://${window.location.hostname || "localhost"}:${this.pool?.stats_port}/`;
     },
 
     poolModeLabel(mode = this.pool?.mode) {

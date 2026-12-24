@@ -92,6 +92,9 @@ pub struct PoolPreference {
     /// FPPS pays a miner once it is owed this many units.
     #[serde(default = "default_payout_threshold")]
     pub payout_threshold: Amount,
+    /// The port of the public status page while the pool is open; none keeps it off.
+    #[serde(default)]
+    pub stats_port: Option<u16>,
 }
 
 fn default_payout_threshold() -> Amount {
@@ -113,12 +116,24 @@ impl PoolPreference {
             mode: PoolMode::Solo,
             fee_basis_points: 0,
             payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
+            stats_port: None,
         }
+    }
+
+    /// The status page's port while it should be served.
+    pub fn open_stats_port(&self) -> Option<u16> {
+        self.stats_port.filter(|_| self.enabled)
     }
 
     pub fn validate(self) -> Result<Self> {
         if self.port == 0 {
             anyhow::bail!("pool port must be between 1 and 65535");
+        }
+        if self.stats_port == Some(0) {
+            anyhow::bail!("status page port must be between 1 and 65535");
+        }
+        if self.stats_port == Some(self.port) {
+            anyhow::bail!("the status page port must differ from the pool port");
         }
         if self.fee_basis_points > REWARD_SHARE_DENOMINATOR {
             anyhow::bail!("pool fee must be between 0% and 100%");

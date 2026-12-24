@@ -425,3 +425,30 @@ an accepted share for 10 minutes while more than half the connections are taken.
 Connections refused for want of a slot are logged at most once a minute and
 counted in `refused_connections` of `GET /api/pool`, next to `max_connections`.
 Open the port to the local network only, unless remote miners should use it.
+
+### Public status page
+
+`stats_port` in `POST /api/pool` publishes the pool on a port of its own, on all interfaces, while
+the pool is open. It is off by default, is kept when left out, and `null` switches it off. It must
+differ from the pool and P2P ports. Changing it does not disconnect miners. `GET /api/pool` returns
+it with `stats_listening` and `stats_error`. The port serves three read-only routes and nothing of
+the operator or wallet API, so it needs no reverse proxy to shield it:
+
+- `GET /` is a page for miners, for solo and FPPS pools alike: the pool's figures, how to connect,
+  the blocks found, and one miner's figures by address.
+- `GET /api/public/pool` returns the network, mode, fee, payout threshold, `stratum_port`, whether
+  the pool is `open` and `has_work`, the activation height, network difficulty, hashrate, number of
+  `miners` (addresses) and `connections`, and the last `50` blocks found since the node started.
+- `GET /api/public/pool/miners/{64-character-address}` returns one address, all its connections
+  together: hashrate, accepted, rejected and stale shares since each connected, best and last share,
+  the blocks it found among those `50`, and for FPPS what it is owed (`unpaid`), was `paid`, and its
+  payouts among the pool's last `50`. An address the pool does not know gets `404`.
+
+Amounts are in units and times in Unix seconds. IP addresses, worker names, devices, a list of
+miners and the node's own errors stay on the operator API. Anyone who knows an address can look up
+its miner. Any website may read the routes, but a browser blocks a page served over `https` from
+reading a plain `http` port: put a TLS proxy in front for that. The page tells miners to connect to
+its own host name, so that name must reach the Stratum port too. Answers are at most `2` seconds old.
+Each connection closes after its answer. The listener keeps at most `128` connections open, and `16` from one IP address; loopback and
+private addresses, such as a reverse proxy's, are exempt from the second limit. Where NAT hides
+clients behind a private address, as Docker's port publishing can, it therefore does not apply.

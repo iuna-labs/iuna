@@ -29,6 +29,7 @@ use iuna::{
             AdmittedListener, MAX_OPERATOR_HTTP_CONNECTIONS, MAX_PUBLIC_HTTP_CONNECTIONS,
             raise_open_file_limit,
         },
+        pool_stats::run_pool_stats,
         stratum_pool::{PayoutKey, PayoutWallet, PoolHandle, run_pool},
     },
     app::{
@@ -367,6 +368,7 @@ async fn main() -> Result<()> {
         payout_wallet,
         Some(relay.clone()),
     ));
+    let pool_stats_task = tokio::spawn(run_pool_stats(pool.clone()));
     let http_state = ConsensusHttpState {
         node_instance_id,
         node: Arc::clone(&node),
@@ -417,6 +419,8 @@ async fn main() -> Result<()> {
     let _ = ledger_mining_task.await;
     pool_task.abort();
     let _ = pool_task.await;
+    pool_stats_task.abort();
+    let _ = pool_stats_task.await;
     // Credit earned since the last periodic save would otherwise be lost.
     pool_ledger.save();
     // Peers stop first, so nothing they relay changes the mempool after its final save. Not
