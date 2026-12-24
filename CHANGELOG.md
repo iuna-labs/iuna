@@ -5,6 +5,12 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.43] - 2026-12-24
+
+### Added
+
+- publish a status page and read-only API for miners
+
 ## [0.6.42] - 2026-12-23
 
 ### Added
