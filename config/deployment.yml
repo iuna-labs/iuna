@@ -208,7 +208,7 @@ metadata:
   namespace: iuna
 data:
   pool.json: |
-    { "enabled": true, "port": 3333, "mode": "fpps", "fee_basis_points": 150, "payout_threshold": 100000000, "daily_payout_limit": 100000000000, "stats_port": 3334 }
+    { "enabled": true, "port": 3333, "mode": "fpps", "fee_basis_points": 150, "payout_threshold": 100000000, "daily_loss_limit": 100000000000, "stats_port": 3334 }
 ---
 apiVersion: apps/v1
 kind: Deployment

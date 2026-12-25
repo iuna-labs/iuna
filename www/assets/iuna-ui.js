@@ -137,7 +137,7 @@ window.iunaApp = function iunaApp() {
     pool: null,
     poolError: false,
     // The fee is edited in percent and saved in basis points.
-    poolForm: { enabled: false, port: 3333, mode: "solo", feePercent: "0", threshold: "1", dailyLimit: "1000", statsPort: "", busy: false, dirty: false },
+    poolForm: { enabled: false, port: 3333, mode: "solo", feePercent: "0", threshold: "1", lossLimit: "1000", statsPort: "", busy: false, dirty: false },
     heartbeats: [],
     ledgerBlocks: [],
     mempool: { ledger_transactions: [], mining_tickets: [] },
@@ -1056,7 +1056,7 @@ window.iunaApp = function iunaApp() {
       this.poolForm.mode = pool.mode || "solo";
       this.poolForm.feePercent = String(Number(pool.fee_basis_points || 0) / 100);
       this.poolForm.threshold = this.amountLabel(pool.payout_threshold ?? 100_000_000);
-      this.poolForm.dailyLimit = pool.daily_payout_limit ? this.amountLabel(pool.daily_payout_limit) : "";
+      this.poolForm.lossLimit = pool.daily_loss_limit ? this.amountLabel(pool.daily_loss_limit) : "";
       this.poolForm.statsPort = pool.stats_port ? String(pool.stats_port) : "";
     },
 
@@ -1093,16 +1093,16 @@ window.iunaApp = function iunaApp() {
         return;
       }
       // Empty is no limit.
-      let dailyLimit = null;
-      if (String(this.poolForm.dailyLimit ?? "").trim()) {
+      let lossLimit = null;
+      if (String(this.poolForm.lossLimit ?? "").trim()) {
         try {
-          dailyLimit = this.parseAmount(this.poolForm.dailyLimit, "Enter a daily payout limit in IUNA");
+          lossLimit = this.parseAmount(this.poolForm.lossLimit, "Enter a daily loss limit in IUNA");
         } catch (error) {
           refuse(error.message);
           return;
         }
-        if (dailyLimit < 1_000_000) {
-          refuse("The daily payout limit must be at least 0.01 IUNA");
+        if (lossLimit < 1_000_000) {
+          refuse("The daily loss limit must be at least 0.01 IUNA");
           return;
         }
       }
@@ -1121,7 +1121,7 @@ window.iunaApp = function iunaApp() {
           mode,
           fee_basis_points: basisPoints,
           payout_threshold: threshold,
-          daily_payout_limit: dailyLimit,
+          daily_loss_limit: lossLimit,
           stats_port: statsPort,
         });
         this.poolForm.dirty = false;

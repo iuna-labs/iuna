@@ -764,19 +764,19 @@ test('the pool screen saves its fee in basis points and reports what the node do
 
   const posted = [];
   const view = (overrides) => ({
-    enabled: true, port: 3333, mode: 'solo', fee_basis_points: 150, payout_threshold: 100_000_000, daily_payout_limit: 100_000_000_000,
+    enabled: true, port: 3333, mode: 'solo', fee_basis_points: 150, payout_threshold: 100_000_000, daily_loss_limit: 100_000_000_000,
     listening: '0.0.0.0:3333', error: null, work_error: null, activation_height: 100,
     network_difficulty: 0.5, hashrate: 0, miners: [], blocks: [], owed: 0, accounts: [], payouts: [],
     payout_error: null, ...overrides,
   });
   app.postJson = async (path, body) => {
     posted.push({ path, body });
-    return view({ mode: body.mode, fee_basis_points: body.fee_basis_points, payout_threshold: body.payout_threshold, daily_payout_limit: body.daily_payout_limit });
+    return view({ mode: body.mode, fee_basis_points: body.fee_basis_points, payout_threshold: body.payout_threshold, daily_loss_limit: body.daily_loss_limit });
   };
   app.applyPool(view({ enabled: false, fee_basis_points: 0 }));
   app.poolForm.feePercent = '1,25';
   await app.savePool(true);
-  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ path: '/api/pool', body: { enabled: true, port: 3333, mode: 'solo', fee_basis_points: 125, payout_threshold: 100_000_000, daily_payout_limit: 100_000_000_000, stats_port: null } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ path: '/api/pool', body: { enabled: true, port: 3333, mode: 'solo', fee_basis_points: 125, payout_threshold: 100_000_000, daily_loss_limit: 100_000_000_000, stats_port: null } }]);
   assert.equal(app.poolFeeLabel(), '1.25%');
   app.applyPool(view({ enabled: false, fee_basis_points: 125 }));
   for (const fee of ['-1', '100.01', '0.001', 'x', '', '  ']) {
@@ -816,20 +816,20 @@ test('the pool screen saves its fee in basis points and reports what the node do
   assert.equal(posted.length, 1, 'invalid thresholds are not sent');
   app.poolForm.threshold = '0,5';
   await app.savePool(true);
-  assert.deepEqual(JSON.parse(JSON.stringify(posted.at(-1).body)), { enabled: true, port: 3333, mode: 'fpps', fee_basis_points: 200, payout_threshold: 50_000_000, daily_payout_limit: 100_000_000_000, stats_port: null });
+  assert.deepEqual(JSON.parse(JSON.stringify(posted.at(-1).body)), { enabled: true, port: 3333, mode: 'fpps', fee_basis_points: 200, payout_threshold: 50_000_000, daily_loss_limit: 100_000_000_000, stats_port: null });
   assert.equal(app.poolModeLabel(), 'FPPS');
   assert.equal(app.poolPaysPerShare(), true);
   assert.equal(app.poolForm.threshold, '0.5');
   // An empty daily limit is none; one too small to pay anybody is not sent.
   for (const limit of ['0.009', 'x']) {
-    app.poolForm.dailyLimit = limit;
+    app.poolForm.lossLimit = limit;
     await app.savePool(true);
   }
   assert.equal(posted.length, 2, 'invalid daily limits are not sent');
-  app.poolForm.dailyLimit = ' ';
+  app.poolForm.lossLimit = ' ';
   await app.savePool(true);
-  assert.equal(posted.at(-1).body.daily_payout_limit, null);
-  assert.equal(app.poolForm.dailyLimit, '');
+  assert.equal(posted.at(-1).body.daily_loss_limit, null);
+  assert.equal(app.poolForm.lossLimit, '');
   // Held payouts are released per address or all at once.
   await app.releasePoolPayouts('ab'.repeat(32));
   await app.releasePoolPayouts();

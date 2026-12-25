@@ -169,9 +169,9 @@ pub struct PoolSettingsRequest {
     /// Kept as it is when left out.
     #[serde(default)]
     pub payout_threshold: Option<Amount>,
-    /// Units FPPS sends in 24 hours at most. Left out it stays as it is; `null` is no limit.
+    /// Units FPPS payouts may exceed the pool's earnings by in 24 hours. Left out it stays as it is; `null` is no limit.
     #[serde(default, deserialize_with = "given")]
-    pub daily_payout_limit: Option<Option<Amount>>,
+    pub daily_loss_limit: Option<Option<Amount>>,
     /// The public status page's port. Left out it stays as it is; `null` switches the page off.
     #[serde(default, deserialize_with = "given")]
     pub stats_port: Option<Option<u16>>,
@@ -3025,9 +3025,7 @@ async fn set_pool_settings(
             mode: request.mode,
             fee_basis_points: request.fee_basis_points,
             payout_threshold: request.payout_threshold.unwrap_or(saved.payout_threshold),
-            daily_payout_limit: request
-                .daily_payout_limit
-                .unwrap_or(saved.daily_payout_limit),
+            daily_loss_limit: request.daily_loss_limit.unwrap_or(saved.daily_loss_limit),
             stats_port,
         })
         .map_err(|error| api_error(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
@@ -4472,7 +4470,7 @@ mod tests {
                 mode: PoolMode::Solo,
                 fee_basis_points: 150,
                 payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
-                daily_payout_limit: Some(crate::app::pool_policy::DEFAULT_DAILY_PAYOUT_LIMIT),
+                daily_loss_limit: Some(crate::app::pool_policy::DEFAULT_DAILY_LOSS_LIMIT),
                 stats_port: None,
             }
         );
@@ -4504,18 +4502,18 @@ mod tests {
             let mut body =
                 serde_json::json!({ "enabled": false, "port": 3334, "fee_basis_points": 150 });
             if let Some(limit) = limit {
-                body["daily_payout_limit"] = limit;
+                body["daily_loss_limit"] = limit;
             }
             assert_eq!(post(&state, body).await.unwrap().status(), StatusCode::OK);
             assert_eq!(
                 consensus_local_state::load_pool(directory.path())
                     .unwrap()
-                    .daily_payout_limit,
+                    .daily_loss_limit,
                 saved
             );
         }
         let refused = serde_json::json!({
-            "enabled": false, "port": 3334, "fee_basis_points": 150, "daily_payout_limit": 999_999,
+            "enabled": false, "port": 3334, "fee_basis_points": 150, "daily_loss_limit": 999_999,
         });
         assert_eq!(
             post(&state, refused).await.unwrap().status(),

@@ -162,7 +162,7 @@ fn public_miner(handle: &PoolHandle, view: &PoolView, address: &str) -> Option<P
             .collect(),
         unpaid: account.as_ref().map_or(0, |account| account.unpaid()),
         paid: account.as_ref().map_or(0, |account| account.paid),
-        held: view.payouts_held || account.as_ref().is_some_and(|account| account.held),
+        held: view.payouts_held || account.as_ref().is_some_and(|account| account.held()),
         payouts: view
             .payouts
             .iter()

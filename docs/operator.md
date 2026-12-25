@@ -412,23 +412,28 @@ mempool loses it, the node sends the same transaction again; the amount is owed
 again only once another spend of its inputs is `6` deep, so nobody is paid
 twice.
 
-`daily_payout_limit` in `POST /api/pool` is the most FPPS sends in 24 hours, in
-units: `1,000 IUNA` by default, kept when left out, and `null` for no limit. The
-least owed are paid first; what the limit or the wallet leaves goes to the next
-as a part of what it is owed, and the rest waits. `paid_last_day` in `GET /api/pool`
-says what was sent.
+`daily_loss_limit` in `POST /api/pool` is what payouts may exceed the earnings of
+the pool's own blocks by in 24 hours, in units: `1,000 IUNA` by default, kept when
+left out, and `null` for no limit. A pool that finds its blocks is never slowed
+down by it, whatever its size; a fault or attack that earns shares without blocks
+costs no more than this a day. Each block counts for the price its shares had. The
+least owed are paid first; what the limit or the wallet leaves goes to the next as
+a part of what it is owed, and the rest waits. `paid_last_day` and
+`earned_last_day` in `GET /api/pool` give both sides.
 
-The pool compares the blocks each address found with what its shares should have
-found (`found_blocks` and `expected_blocks`). When an honest miner would have such
-bad luck less than once in a million, as with none in `14` expected blocks, the
-address is put on hold (`held`): it keeps earning, but is not paid. When all other
-addresses together fall that short, every payout is held (`payouts_held`).
-`payout_error` says so. `POST /api/pool/release` with `{ "address": "<address>" }`
-releases one address, and `{}` lifts the hold on all payouts but leaves single
-addresses on hold; both start counting anew. On a node without operator access,
-stop it, set `held` to `false` and remove the `luck` next to it in
-`pool-ledger.json`. Anyone can mine under any address, so a stranger who withholds
-blocks can get an address held too; its miner earns those shares.
+The pool compares the blocks found with what the shares should have found
+(`found_blocks` and `expected_blocks`), for each address and IP address it mines
+from. When an honest miner would have such bad luck less than once in a million,
+as with none in `14` expected blocks, that IP address is put on hold for that
+address (`held_sources`): its shares are refused. An address is not paid while
+every place it mined from is on hold (`held`), so a stranger who withholds blocks
+under it cannot stop its owner. When all others together fall that short, every
+payout is held (`payouts_held`), and `payout_error` says so. `POST
+/api/pool/release` with `{ "address": "<address>" }` releases one address, and `{}`
+lifts the hold on all payouts but leaves single addresses on hold; both start
+counting anew. On a node without operator access, stop it and in
+`pool-ledger.json` empty the `sources` of the address, or set the last `held` to
+`false` and remove the `luck` after it.
 
 Payouts need an
 unlocked wallet with enough spendable funds; until then miners stay owed and
