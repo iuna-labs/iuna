@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::consensus::{
-    Address, Amount, Network, REWARD_SHARE_DENOMINATOR, RewardShare, UNITS_PER_IUNA,
+    Address, Amount, LEDGER_TARGET_INTERVAL_HEARTBEATS, Network, REWARD_SHARE_DENOMINATOR,
+    RewardShare, UNITS_PER_IUNA,
 };
 
 /// How a pool divides a block's Heartbeat payout. Solo pays through the header's reward split, so
@@ -20,8 +21,9 @@ pub enum PoolMode {
     #[default]
     Solo,
     /// Full pay per share: every miner works on the node's blocks, which pay the node's key, and
-    /// each accepted share earns its expected part of the block's whole Heartbeat payout, fees
-    /// included, less the node's fee, whether or not the pool finds the block. The node pays
+    /// each accepted share earns its expected part of the block's Heartbeat payout, fees included
+    /// and capped by [`priced_payout`], less the node's fee, whether or not the pool finds the
+    /// block. The node pays
     /// what a miner earned from its wallet once it reaches the payout threshold.
     Fpps,
 }
@@ -70,6 +72,14 @@ pub const CREDIT_PER_UNIT: u128 = 1_000_000;
 pub const DEFAULT_PAYOUT_THRESHOLD: Amount = UNITS_PER_IUNA;
 /// Each payout is a Ledger transaction, so a lower threshold would only crowd the mempool.
 pub const MIN_PAYOUT_THRESHOLD: Amount = UNITS_PER_IUNA / 100;
+
+/// The Heartbeat payout FPPS prices shares by: the block's own, but at most one Heartbeat's part of
+/// the next Ledger reward. Anyone can raise a template's payout with a large ticket or fee, and
+/// get that back by withholding the pool's block and mining it elsewhere; the reward is not theirs
+/// to raise.
+pub fn priced_payout(block_payout: Amount, next_ledger_reward: Amount) -> Amount {
+    block_payout.min(next_ledger_reward / LEDGER_TARGET_INTERVAL_HEARTBEATS)
+}
 
 /// What one FPPS share earns, in millionths of a unit: the chance that a share of its difficulty
 /// is a block, its difficulty over the network's, times the block's Heartbeat payout less the
@@ -350,6 +360,18 @@ mod tests {
             serde_json::from_str::<PoolMode>("\"fpps\"").unwrap(),
             PoolMode::Fpps
         );
+    }
+
+    #[test]
+    fn shares_are_priced_by_the_payout_up_to_a_heartbeats_part_of_the_ledger_reward() {
+        let reward = 50 * UNITS_PER_IUNA;
+        let cap = 5 * UNITS_PER_IUNA;
+        assert_eq!(priced_payout(0, reward), 0);
+        assert_eq!(priced_payout(cap - 1, reward), cap - 1);
+        assert_eq!(priced_payout(cap, reward), cap);
+        assert_eq!(priced_payout(cap + 1, reward), cap);
+        assert_eq!(priced_payout(Amount::MAX, reward), cap);
+        assert_eq!(priced_payout(cap, reward / 2), cap / 2);
     }
 
     #[test]

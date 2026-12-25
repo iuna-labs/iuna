@@ -395,8 +395,10 @@ reward.
 In `fpps` mode (full pay per share) all miners share one template whose whole
 Heartbeat payout goes to the node's key. Each accepted share earns the
 probability that a share of its difficulty is a block, its difficulty divided by
-the network difficulty, times the template's whole Heartbeat payout (ticket
-slices and fees included), less the fee. The node bears the variance: miners are
+the network difficulty, times the template's Heartbeat payout (ticket slices and
+fees included), less the fee. That payout counts for at most a tenth of the next
+Ledger reward, `5 IUNA` before the first halving, so nobody can raise the price
+of shares with a large ticket or fee. The node bears the variance: miners are
 paid for their shares whether the pool finds blocks or not. Earned credit is
 saved in `pool-ledger.json` every `10` seconds and when the node stops, so a
 crash loses at most that much. The ledger holds at most `10,000` addresses;

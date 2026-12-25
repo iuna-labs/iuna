@@ -35,11 +35,12 @@ use crate::{
     app::consensus_node::{Node, PreparedHeartbeat, minimum_relay_fee},
     app::pool_policy::{
         PAYOUT_CONFIRMATIONS, PoolAccount, PoolLedger, PoolMode, PoolPayout, parse_worker,
-        share_credit,
+        priced_payout, share_credit,
     },
     app::wallet_commands::{Wallet, max_transaction_inputs, transaction_size},
     consensus::{
-        Address, Amount, Hash, HeartbeatBlock, Output, PublicKey, chain_params, expected_target,
+        Address, Amount, ConsensusState, Hash, HeartbeatBlock, Output, PublicKey, chain_params,
+        expected_target, subsidy,
     },
 };
 
@@ -867,6 +868,13 @@ fn settle_payouts(handle: &PoolHandle, node: &Node<ConsensusChainStore>) -> bool
     changed
 }
 
+/// What FPPS counts a block on `parent` with this Heartbeat payout for.
+fn share_price(parent: &ConsensusState, payout: Amount) -> Amount {
+    // Without a known reward nothing is owed rather than an uncapped amount.
+    let next_ledger_reward = subsidy(parent.ledger_blocks, parent.minted).unwrap_or(0);
+    priced_payout(payout, next_ledger_reward)
+}
+
 /// One block template for the miners of one payout key.
 struct Job {
     block: HeartbeatBlock,
@@ -876,7 +884,7 @@ struct Job {
     bits: u32,
     time: u32,
     network_difficulty: f64,
-    /// For FPPS, the block's whole Heartbeat payout and the node's fee then in force, which
+    /// For FPPS, the block's capped Heartbeat payout and the node's fee then in force, which
     /// price every share of this job.
     share_value: Option<(Amount, u16)>,
 }
@@ -1071,10 +1079,10 @@ impl WorkBoard {
             .template(prepared.timestamp, prepared.miner_public_key, split)
         {
             Ok((block, payout)) => {
-                let share_value = preference
-                    .mode
-                    .pays_per_share()
-                    .then_some((payout, preference.fee_basis_points));
+                let share_value = preference.mode.pays_per_share().then_some((
+                    share_price(prepared.work.parent(), payout),
+                    preference.fee_basis_points,
+                ));
                 let job = Job::new(block, share_value);
                 *self
                     .handle
@@ -2889,5 +2897,16 @@ mod tests {
             }
             assert_eq!(handle.view().owed, UNITS_PER_IUNA);
         }
+    }
+
+    #[tokio::test]
+    async fn an_inflated_payout_does_not_raise_the_fpps_share_price() {
+        let (_handle, node, _directory) = pool_in_mode(PoolMode::Fpps, 0, None).await;
+        let node = node.lock().await;
+        let parent = node.chain().tip();
+        let cap = INITIAL_LEDGER_SUBSIDY / 10;
+        assert_eq!(share_price(parent, 40_000), 40_000);
+        assert_eq!(share_price(parent, cap), cap);
+        assert_eq!(share_price(parent, 1_000 * cap), cap);
     }
 }
