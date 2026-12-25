@@ -5,6 +5,17 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.47] - 2026-12-25
+
+### Added
+
+- limit daily FPPS payouts and hold those of withholding miners
+
+### Fixed
+
+- address review findings in payout limits and holds
+- tie the payout limit to earnings and holds to their source
+
 ## [0.6.46] - 2026-12-25
 
 ### Fixed
