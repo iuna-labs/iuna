@@ -5,6 +5,12 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.45] - 2026-12-25
+
+### Fixed
+
+- cap the Heartbeat payout FPPS prices shares by
+
 ## [0.6.44] - 2026-12-25
 
 ### Fixed
