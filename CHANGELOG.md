@@ -5,6 +5,12 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.44] - 2026-12-25
+
+### Fixed
+
+- count each share once per parent block
+
 ## [0.6.43] - 2026-12-24
 
 ### Added
