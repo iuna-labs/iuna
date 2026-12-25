@@ -405,13 +405,30 @@ crash loses at most that much. The ledger holds at most `10,000` addresses;
 beyond that FPPS refuses new ones. A share counts only while its job still
 builds on the node's tip. Every minute the node pays every miner owed at least
 the threshold, in whole units, with one Ledger transaction from the node wallet
-with an output for each, at most `64`; the node pays the fee. When the wallet
-cannot cover them all, the most owed waits and the rest are paid. The credit
+with an output for each, at most `64`; the node pays the fee. The credit
 drops and the ledger is saved as soon as the node accepts the transaction. A
 payout stays pending until its transaction is `6` Heartbeats deep. If the
 mempool loses it, the node sends the same transaction again; the amount is owed
 again only once another spend of its inputs is `6` deep, so nobody is paid
-twice. Payouts need an
+twice.
+
+`daily_payout_limit` in `POST /api/pool` is the most FPPS sends in 24 hours, in
+units: `1,000 IUNA` by default, kept when left out, and `null` for no limit. The
+least owed are paid first; what the limit or the wallet leaves goes to the next
+as a part of what it is owed, and the rest waits. `paid_last_day` in `GET /api/pool`
+says what was sent.
+
+The pool compares the blocks each address found with what its shares should have
+found (`found_blocks` and `expected_blocks`). When an honest miner would have such
+bad luck less than once in a million, as with none in `14` expected blocks, the
+address is put on hold (`held`): it keeps earning, but is not paid. When all other
+addresses together fall that short, every payout is held (`payouts_held`).
+`payout_error` says so. `POST /api/pool/release` with `{ "address": "<address>" }`
+releases one address and `{}` everything; both start counting anew. On a node
+without operator access, stop it and set `held` to `false` and `work` and `found`
+to `0` in `pool-ledger.json`.
+
+Payouts need an
 unlocked wallet with enough spendable funds; until then miners stay owed and
 `payout_error` says why. Switching back to `solo` keeps paying what is owed. As
 with any FPPS pool, a miner that withholds the blocks it finds still gets paid

@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     app::pool_policy::{
-        DEFAULT_PAYOUT_THRESHOLD, MIN_PAYOUT_THRESHOLD, PoolLedger, PoolMode, default_stratum_port,
+        DEFAULT_DAILY_PAYOUT_LIMIT, DEFAULT_PAYOUT_THRESHOLD, MIN_PAYOUT_THRESHOLD, PoolLedger,
+        PoolMode, default_stratum_port,
     },
     consensus::{
         Amount, ChainParams, REWARD_SHARE_DENOMINATOR, Sidecar, TicketTransaction, Transaction,
@@ -92,6 +93,9 @@ pub struct PoolPreference {
     /// FPPS pays a miner once it is owed this many units.
     #[serde(default = "default_payout_threshold")]
     pub payout_threshold: Amount,
+    /// FPPS sends at most this many units in 24 hours; `None` sends whatever is owed.
+    #[serde(default = "default_daily_payout_limit")]
+    pub daily_payout_limit: Option<Amount>,
     /// The port of the public status page while the pool is open; none keeps it off.
     #[serde(default)]
     pub stats_port: Option<u16>,
@@ -99,6 +103,10 @@ pub struct PoolPreference {
 
 fn default_payout_threshold() -> Amount {
     DEFAULT_PAYOUT_THRESHOLD
+}
+
+fn default_daily_payout_limit() -> Option<Amount> {
+    Some(DEFAULT_DAILY_PAYOUT_LIMIT)
 }
 
 impl Default for PoolPreference {
@@ -116,6 +124,7 @@ impl PoolPreference {
             mode: PoolMode::Solo,
             fee_basis_points: 0,
             payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
+            daily_payout_limit: default_daily_payout_limit(),
             stats_port: None,
         }
     }
@@ -141,6 +150,15 @@ impl PoolPreference {
         if self.payout_threshold < MIN_PAYOUT_THRESHOLD {
             anyhow::bail!(
                 "pool payout threshold must be at least {} IUNA",
+                MIN_PAYOUT_THRESHOLD as f64 / UNITS_PER_IUNA as f64
+            );
+        }
+        if self
+            .daily_payout_limit
+            .is_some_and(|limit| limit < MIN_PAYOUT_THRESHOLD)
+        {
+            anyhow::bail!(
+                "daily payout limit must be at least {} IUNA",
                 MIN_PAYOUT_THRESHOLD as f64 / UNITS_PER_IUNA as f64
             );
         }

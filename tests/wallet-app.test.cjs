@@ -195,6 +195,7 @@ test('browser wallet stops address discovery at the scan limit when a node repor
     assert.equal(scanned.length, 1 + 2 * 1000);
     assert.equal(view.balance, 0);
     assert.equal(view.change_index, 0);
+    assert.ok(scanned.includes(view.receive_address), 'only a scanned address is shown');
   } finally {
     globalThis.fetch = originalFetch;
   }

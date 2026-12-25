@@ -72,6 +72,49 @@ pub const CREDIT_PER_UNIT: u128 = 1_000_000;
 pub const DEFAULT_PAYOUT_THRESHOLD: Amount = UNITS_PER_IUNA;
 /// Each payout is a Ledger transaction, so a lower threshold would only crowd the mempool.
 pub const MIN_PAYOUT_THRESHOLD: Amount = UNITS_PER_IUNA / 100;
+/// What the pool sends in a day at most unless the operator sets another limit: 1,000 IUNA. It
+/// bounds what a fault nobody knows of yet can cost.
+pub const DEFAULT_DAILY_PAYOUT_LIMIT: Amount = 1_000 * UNITS_PER_IUNA;
+
+/// Expected blocks are counted in parts of this many.
+const WORK_PER_BLOCK: u64 = 1_000_000_000_000;
+/// Work and blocks are halved once an address has this many blocks' worth of work, so a long
+/// honest past cannot cover for much withholding later.
+const LUCK_WINDOW_BLOCKS: u64 = 400;
+/// Luck worse than one in a million, as its natural logarithm, holds payouts.
+const LUCK_LIMIT: f64 = 13.8;
+
+/// Whether finding only `found` blocks in work worth `expected` is too unlikely for an honest
+/// miner. The Chernoff bound of the Poisson distribution overstates that chance, so this errs on
+/// the miner's side.
+fn withholds(expected: f64, found: u64) -> bool {
+    let found = found as f64;
+    if found >= expected {
+        return false;
+    }
+    let shortfall = if found == 0.0 {
+        expected
+    } else {
+        expected - found + found * (found / expected).ln()
+    };
+    shortfall > LUCK_LIMIT
+}
+
+/// What to pay of `due` with `budget`: the least owed first, so one large balance never holds up
+/// the others, and what is left as a part of the next one.
+pub fn plan_payouts(mut due: Vec<(Address, Amount)>, mut budget: Amount) -> Vec<(Address, Amount)> {
+    due.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    let mut plan = Vec::new();
+    for (address, owed) in due {
+        let amount = owed.min(budget);
+        if amount < owed && amount < MIN_PAYOUT_THRESHOLD {
+            break;
+        }
+        budget -= amount;
+        plan.push((address, amount));
+    }
+    plan
+}
 
 /// The Heartbeat payout FPPS prices shares by: the block's own, but at most one Heartbeat's part of
 /// the next Ledger reward. Anyone can raise a template's payout with a large ticket or fee, and
@@ -121,6 +164,12 @@ pub struct PoolLedger {
     /// The transactions of pending payouts by ID, to send again when the mempool loses them.
     #[serde(default)]
     pub transactions: BTreeMap<String, Transaction>,
+    /// What was sent in each of the last hours, by hours since the Unix epoch.
+    #[serde(default)]
+    pub sent: BTreeMap<u64, Amount>,
+    /// All payouts wait for the operator: the miners together found too few blocks.
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -129,12 +178,29 @@ pub struct PoolAccount {
     pub credit: u128,
     /// Sent so far, in units, pending payouts included.
     pub paid: Amount,
+    /// The blocks its shares stand for, in parts of [`WORK_PER_BLOCK`], and those it found.
+    #[serde(default)]
+    work: u64,
+    #[serde(default)]
+    pub found: u64,
+    /// Its payouts wait for the operator: it found too few blocks for its shares.
+    #[serde(default)]
+    pub held: bool,
 }
 
 impl PoolAccount {
     /// The whole units the account is owed.
     pub fn unpaid(&self) -> Amount {
         Amount::try_from(self.credit / CREDIT_PER_UNIT).unwrap_or(Amount::MAX)
+    }
+
+    /// How many blocks its shares should have found.
+    pub fn expected(&self) -> f64 {
+        self.work as f64 / WORK_PER_BLOCK as f64
+    }
+
+    fn forget_luck(&mut self) {
+        (self.work, self.found, self.held) = (0, 0, false);
     }
 }
 
@@ -176,14 +242,76 @@ impl PoolLedger {
         account.credit = account.credit.saturating_add(credit);
     }
 
-    /// The accounts owed at least `threshold`, most owed first, with the whole units to pay.
+    /// Counts a share that had `chance` to be a block, and whether it was one.
+    pub fn count_work(&mut self, address: &Address, chance: f64, found: bool) {
+        let Some(account) = self.accounts.get_mut(&hex(address)) else {
+            return;
+        };
+        let work = (chance.clamp(0.0, 1.0) * WORK_PER_BLOCK as f64) as u64;
+        account.work = account.work.saturating_add(work);
+        account.found += u64::from(found);
+        if account.work >= LUCK_WINDOW_BLOCKS * WORK_PER_BLOCK {
+            account.work /= 2;
+            account.found = account.found.div_ceil(2);
+        }
+    }
+
+    /// Holds the payouts of every address that found too few blocks for its shares, and all of
+    /// them when the others did together, as when one miner spreads over many addresses. Returns
+    /// whether that held anything new.
+    pub fn hold_withholders(&mut self) -> bool {
+        let mut changed = false;
+        let (mut expected, mut found) = (0.0, 0);
+        for account in self.accounts.values_mut() {
+            if !account.held && withholds(account.expected(), account.found) {
+                account.held = true;
+                changed = true;
+            }
+            if !account.held {
+                expected += account.expected();
+                found += account.found;
+            }
+        }
+        if !self.held && withholds(expected, found) {
+            self.held = true;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Lets the payouts of `address` go on, or all of them without one, and counts its blocks
+    /// anew. Returns whether there is such an account.
+    pub fn release(&mut self, address: Option<&Address>) -> bool {
+        match address {
+            Some(address) => match self.accounts.get_mut(&hex(address)) {
+                Some(account) => account.forget_luck(),
+                None => return false,
+            },
+            None => {
+                self.held = false;
+                self.accounts
+                    .values_mut()
+                    .for_each(PoolAccount::forget_luck);
+            }
+        }
+        true
+    }
+
+    /// What was sent in the 24 hours before `now`, rounded up to whole hours.
+    pub fn sent_last_day(&self, now: u64) -> Amount {
+        self.sent
+            .range((now / 3_600).saturating_sub(24)..)
+            .fold(0, |total, (_, amount)| total.saturating_add(*amount))
+    }
+
+    /// The accounts not on hold and owed at least `threshold`, most owed first, with the whole units to pay.
     pub fn due(&self, threshold: Amount) -> Vec<(Address, Amount)> {
         let mut due = self
             .accounts
             .iter()
             .filter_map(|(address, account)| {
                 let unpaid = account.unpaid();
-                if unpaid == 0 || unpaid < threshold {
+                if account.held || unpaid == 0 || unpaid < threshold {
                     return None;
                 }
                 Some((parse_address(address)?, unpaid))
@@ -208,6 +336,10 @@ impl PoolLedger {
             .credit
             .saturating_sub(u128::from(amount) * CREDIT_PER_UNIT);
         account.paid = account.paid.saturating_add(amount);
+        let hour = paid_at / 3_600;
+        self.sent = self.sent.split_off(&hour.saturating_sub(24));
+        let sent = self.sent.entry(hour).or_default();
+        *sent = sent.saturating_add(amount);
         self.payouts.push_back(PoolPayout {
             address: hex(address),
             amount,
@@ -462,6 +594,114 @@ mod tests {
             ledger.payouts.back().unwrap().status,
             PayoutStatus::Confirmed
         );
+    }
+
+    #[test]
+    fn payouts_fit_the_budget_and_the_largest_balance_gets_what_is_left() {
+        let (small, middle, large) = ([1; 32], [2; 32], [3; 32]);
+        let unit = MIN_PAYOUT_THRESHOLD;
+        let due = vec![(large, 100 * unit), (middle, 5 * unit), (small, 2 * unit)];
+        assert_eq!(
+            plan_payouts(due.clone(), Amount::MAX),
+            [(small, 2 * unit), (middle, 5 * unit), (large, 100 * unit)]
+        );
+        assert_eq!(
+            plan_payouts(due.clone(), 17 * unit),
+            [(small, 2 * unit), (middle, 5 * unit), (large, 10 * unit)]
+        );
+        // A part too small to be worth a transaction output waits.
+        assert_eq!(
+            plan_payouts(due.clone(), 8 * unit - 1),
+            [(small, 2 * unit), (middle, 5 * unit)]
+        );
+        assert!(plan_payouts(due, 0).is_empty());
+    }
+
+    #[test]
+    fn the_last_day_counts_what_was_sent_and_forgets_it_after() {
+        let mut ledger = PoolLedger::default();
+        let start = 1_700_000_000;
+        ledger.record_payout(&[1; 32], 7, 0, "aa".repeat(32), start, 0);
+        ledger.record_payout(&[2; 32], 5, 0, "bb".repeat(32), start + 3_600, 0);
+        assert_eq!(ledger.sent_last_day(start + 3_600), 12);
+        assert_eq!(ledger.sent_last_day(start + 24 * 3_600), 12);
+        assert_eq!(ledger.sent_last_day(start + 25 * 3_600), 5);
+        assert_eq!(ledger.sent_last_day(start + 26 * 3_600), 0);
+        // A clock set back never frees any of it.
+        assert_eq!(ledger.sent_last_day(start - 48 * 3_600), 12);
+        ledger.record_payout(&[1; 32], 1, 0, "cc".repeat(32), start + 48 * 3_600, 0);
+        assert_eq!(ledger.sent.len(), 1);
+        let saved = serde_json::to_string(&ledger).unwrap();
+        assert_eq!(serde_json::from_str::<PoolLedger>(&saved).unwrap(), ledger);
+    }
+
+    #[test]
+    fn an_address_that_finds_too_few_blocks_is_held_until_released() {
+        let (honest, cheat) = ([1; 32], [2; 32]);
+        let mut ledger = PoolLedger::default();
+        for address in [&honest, &cheat] {
+            ledger.credit(address, 100 * CREDIT_PER_UNIT);
+        }
+        for share in 0..200 {
+            ledger.count_work(&honest, 0.1, share % 10 == 0);
+        }
+        for _ in 0..130 {
+            ledger.count_work(&cheat, 0.1, false);
+        }
+        // Thirteen blocks of bad luck still happen.
+        assert!(!ledger.hold_withholders());
+        for _ in 0..10 {
+            ledger.count_work(&cheat, 0.1, false);
+        }
+        assert!(ledger.hold_withholders());
+        assert!(!ledger.hold_withholders());
+        assert_eq!(ledger.due(1), [(honest, 100)]);
+        assert!(!ledger.held);
+        assert!(!ledger.release(Some(&[9; 32])));
+        assert!(ledger.release(Some(&cheat)));
+        assert!(!ledger.hold_withholders());
+        assert_eq!(ledger.due(1).len(), 2);
+    }
+
+    #[test]
+    fn withholding_spread_over_many_addresses_holds_every_payout() {
+        let mut ledger = PoolLedger::default();
+        for index in 0..5 {
+            let address = [index; 32];
+            ledger.credit(&address, CREDIT_PER_UNIT);
+            ledger.count_work(&address, 1.0, false);
+            ledger.count_work(&address, 1.0, false);
+        }
+        assert!(!ledger.hold_withholders());
+        for index in 0..5 {
+            ledger.count_work(&[index; 32], 1.0, false);
+        }
+        assert!(ledger.hold_withholders());
+        assert!(ledger.held);
+        assert!(ledger.accounts.values().all(|account| !account.held));
+        assert!(ledger.release(None));
+        assert!(!ledger.held && !ledger.hold_withholders());
+    }
+
+    #[test]
+    fn luck_tells_withholding_from_chance() {
+        assert!(!withholds(0.0, 0));
+        assert!(!withholds(10.0, 12));
+        assert!(!withholds(100.0, 60));
+        assert!(withholds(100.0, 40));
+        assert!(!withholds(1e6, 996_000));
+        assert!(withholds(1e6, 900_000));
+        // An honest past is halved, so it does not hide later withholding for long.
+        let mut ledger = PoolLedger::default();
+        ledger.credit(&[1; 32], CREDIT_PER_UNIT);
+        for _ in 0..10_000 {
+            ledger.count_work(&[1; 32], 1.0, true);
+        }
+        assert!(!ledger.hold_withholders());
+        for _ in 0..150 {
+            ledger.count_work(&[1; 32], 1.0, false);
+        }
+        assert!(ledger.hold_withholders());
     }
 
     #[test]

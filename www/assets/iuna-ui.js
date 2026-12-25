@@ -137,7 +137,7 @@ window.iunaApp = function iunaApp() {
     pool: null,
     poolError: false,
     // The fee is edited in percent and saved in basis points.
-    poolForm: { enabled: false, port: 3333, mode: "solo", feePercent: "0", threshold: "1", statsPort: "", busy: false, dirty: false },
+    poolForm: { enabled: false, port: 3333, mode: "solo", feePercent: "0", threshold: "1", dailyLimit: "1000", statsPort: "", busy: false, dirty: false },
     heartbeats: [],
     ledgerBlocks: [],
     mempool: { ledger_transactions: [], mining_tickets: [] },
@@ -1056,6 +1056,7 @@ window.iunaApp = function iunaApp() {
       this.poolForm.mode = pool.mode || "solo";
       this.poolForm.feePercent = String(Number(pool.fee_basis_points || 0) / 100);
       this.poolForm.threshold = this.amountLabel(pool.payout_threshold ?? 100_000_000);
+      this.poolForm.dailyLimit = pool.daily_payout_limit ? this.amountLabel(pool.daily_payout_limit) : "";
       this.poolForm.statsPort = pool.stats_port ? String(pool.stats_port) : "";
     },
 
@@ -1091,6 +1092,20 @@ window.iunaApp = function iunaApp() {
         refuse("The payout threshold must be at least 0.01 IUNA");
         return;
       }
+      // Empty is no limit.
+      let dailyLimit = null;
+      if (String(this.poolForm.dailyLimit ?? "").trim()) {
+        try {
+          dailyLimit = this.parseAmount(this.poolForm.dailyLimit, "Enter a daily payout limit in IUNA");
+        } catch (error) {
+          refuse(error.message);
+          return;
+        }
+        if (dailyLimit < 1_000_000) {
+          refuse("The daily payout limit must be at least 0.01 IUNA");
+          return;
+        }
+      }
       // Empty keeps the public status page off.
       const statsText = String(this.poolForm.statsPort ?? "").trim();
       const statsPort = statsText ? Number(statsText) : null;
@@ -1106,6 +1121,7 @@ window.iunaApp = function iunaApp() {
           mode,
           fee_basis_points: basisPoints,
           payout_threshold: threshold,
+          daily_payout_limit: dailyLimit,
           stats_port: statsPort,
         });
         this.poolForm.dirty = false;
@@ -1114,6 +1130,22 @@ window.iunaApp = function iunaApp() {
         this.notify(enabled ? "Pool settings saved" : "Pool closed", "success");
       } catch (error) {
         this.poolForm.enabled = this.pool?.enabled === true;
+        this.notify(error.message, "error");
+      } finally {
+        this.poolForm.busy = false;
+      }
+    },
+
+    // Without an address, every payout on hold goes on.
+    async releasePoolPayouts(address = null) {
+      if (this.poolForm.busy) return;
+      this.poolForm.busy = true;
+      try {
+        const pool = await this.postJson("/api/pool/release", { address });
+        this.poolForm.busy = false;
+        this.applyPool(pool);
+        this.notify("Payouts released; they go out within a minute", "success");
+      } catch (error) {
         this.notify(error.message, "error");
       } finally {
         this.poolForm.busy = false;

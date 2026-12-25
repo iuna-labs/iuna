@@ -87,6 +87,8 @@ pub struct PublicMinerView {
     pub unpaid: Amount,
     /// Paid by FPPS so far, in units, pending payouts included.
     pub paid: Amount,
+    /// Its payouts wait for the operator.
+    pub held: bool,
     /// This address's payouts among the pool's latest, newest first.
     pub payouts: Vec<PublicPayout>,
 }
@@ -160,6 +162,7 @@ fn public_miner(handle: &PoolHandle, view: &PoolView, address: &str) -> Option<P
             .collect(),
         unpaid: account.as_ref().map_or(0, |account| account.unpaid()),
         paid: account.as_ref().map_or(0, |account| account.paid),
+        held: view.payouts_held || account.as_ref().is_some_and(|account| account.held),
         payouts: view
             .payouts
             .iter()

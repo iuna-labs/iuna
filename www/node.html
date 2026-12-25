@@ -1513,6 +1513,7 @@
             <label>Mode<select x-model="poolForm.mode" @change="poolForm.dirty = true"><option value="solo">Solo</option><option value="fpps">FPPS</option></select></label>
             <label>Fee for this node (%)<input x-model="poolForm.feePercent" @input="poolForm.dirty = true" type="number" min="0" max="100" step="0.01" required></label>
             <label x-show="poolForm.mode === 'fpps'">Payout threshold (IUNA)<input x-model="poolForm.threshold" @input="poolForm.dirty = true" inputmode="decimal" autocomplete="off" required></label>
+            <label x-show="poolForm.mode === 'fpps'">Daily payout limit (IUNA)<input x-model="poolForm.dailyLimit" @input="poolForm.dirty = true" inputmode="decimal" autocomplete="off" placeholder="No limit"></label>
             <label>Status page port<input x-model="poolForm.statsPort" @input="poolForm.dirty = true" inputmode="numeric" autocomplete="off" placeholder="Off"></label>
             <button class="primary" type="submit" :disabled="poolForm.busy || !pool" x-text="poolForm.busy ? 'Saving…' : 'Save'"></button>
           </form>
@@ -1545,8 +1546,9 @@
         <article class="panel" x-show="poolPaysPerShare()">
           <div class="panel-head"><h2>FPPS payouts</h2><span class="muted" x-text="`From ${amountLabel(pool?.payout_threshold)} IUNA, checked every minute`"></span></div>
           <div class="notice" x-show="pool?.payout_error" x-text="pool?.payout_error" style="margin-bottom:16px"></div>
+          <div class="notice" x-show="pool?.payouts_held && browserCanManage()" style="margin-bottom:16px">Someone may be keeping the blocks they find to themselves. Check the miners below before you go on. <button type="button" @click="releasePoolPayouts()" :disabled="poolForm.busy">Release all payouts</button></div>
           <div class="table-wrap" x-show="pool?.accounts?.length">
-            <table class="peer-table"><thead><tr><th>Address</th><th>Owed</th><th>Paid</th></tr></thead><tbody><template x-for="account in pool?.accounts || []" :key="account.address"><tr><td><code :title="account.address" x-text="contactName(account.address) || short(account.address)"></code></td><td x-text="`${amountLabel(account.unpaid)} IUNA`"></td><td x-text="`${amountLabel(account.paid)} IUNA`"></td></tr></template></tbody></table>
+            <table class="peer-table"><thead><tr><th>Address</th><th>Owed</th><th>Paid</th><th>Blocks found / expected</th><th>Payouts</th></tr></thead><tbody><template x-for="account in pool?.accounts || []" :key="account.address"><tr><td><code :title="account.address" x-text="contactName(account.address) || short(account.address)"></code></td><td x-text="`${amountLabel(account.unpaid)} IUNA`"></td><td x-text="`${amountLabel(account.paid)} IUNA`"></td><td x-text="`${account.found_blocks ?? 0} / ${Number(account.expected_blocks || 0).toFixed(1)}`"></td><td><span x-text="account.held ? 'On hold' : 'Automatic'"></span> <button type="button" x-show="account.held && browserCanManage()" @click="releasePoolPayouts(account.address)" :disabled="poolForm.busy">Release</button></td></tr></template></tbody></table>
           </div>
           <div class="empty" x-show="!pool?.accounts?.length">No shares earned yet.</div>
           <div class="table-wrap" x-show="pool?.payouts?.length" style="margin-top:16px">

@@ -366,6 +366,19 @@ impl Wallet {
             .sum()
     }
 
+    /// What the wallet can spend now: its balance without outputs a pending object spends.
+    pub fn available(&self, state: &ConsensusState, reserved: &BTreeSet<OutPoint>) -> Amount {
+        let keys = self.keyring();
+        state
+            .utxos
+            .iter()
+            .filter(|(point, output)| {
+                keys.contains_key(&output.owner) && !reserved.contains(*point)
+            })
+            .map(|(_, output)| output.value)
+            .sum()
+    }
+
     pub fn build_transaction(
         &self,
         state: &ConsensusState,

@@ -244,7 +244,9 @@ async function discoverWalletView(endpoint, wallet) {
     .map(({ key }) => fetchAddressView(endpoint, key)));
   if (views.some((item) => item.tip_hash !== first.tip_hash)) return null;
   for (const id of views.flatMap((item) => item.pending_transaction_ids || [])) pending.add(id);
-  const receiveIndex = branches[RECEIVE_BRANCH].highestUsed + 1;
+  // Only a scanned address is ever shown, or what it receives would not count: past the scan limit
+  // the last one is used again.
+  const receiveIndex = Math.min(branches[RECEIVE_BRANCH].highestUsed + 1, ADDRESS_SCAN_LIMIT - 1);
   const receiveKey = await wallet.keyAt(RECEIVE_BRANCH, receiveIndex);
   const activityAddresses = entries.map(({ key }) => key.addressHex);
   const emptyChange = emptyChangeIndexes(entries);

@@ -35,7 +35,7 @@ use crate::{
     app::consensus_node::{Node, PreparedHeartbeat, minimum_relay_fee},
     app::pool_policy::{
         PAYOUT_CONFIRMATIONS, PoolAccount, PoolLedger, PoolMode, PoolPayout, parse_worker,
-        priced_payout, share_credit,
+        plan_payouts, priced_payout, share_credit,
     },
     app::wallet_commands::{Wallet, max_transaction_inputs, transaction_size},
     consensus::{
@@ -88,11 +88,16 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Jobs a connection may still submit to on the current tip.
 const MAX_JOBS_PER_CONNECTION: usize = 16;
 const MAX_FOUND_BLOCKS: usize = 50;
+/// The latest templates whose shares a connection remembers. More than it has jobs, so a template
+/// it can still submit to is never forgotten, which would let a share count twice.
+const MAX_SEEN_TEMPLATES: usize = 2 * MAX_JOBS_PER_CONNECTION;
 const MAX_USER_AGENT_CHARS: usize = 64;
 /// FPPS credit is saved this often while shares come in; a crash loses at most this much.
 const LEDGER_SAVE: Duration = Duration::from_secs(10);
 /// And owed miners are paid this often.
 const PAYOUT_INTERVAL: Duration = Duration::from_secs(60);
+/// How far below the tip it was sent at a payout is looked for: a reorg can mine it lower.
+const PAYOUT_SCAN_MARGIN: u64 = 256;
 /// Miners one payout transaction pays at most; the rest wait for the next round.
 const MAX_PAYOUT_RECIPIENTS: usize = 64;
 /// The FPPS accounts the operator sees, most owed first.
@@ -214,6 +219,11 @@ pub struct PoolView {
     pub mode: PoolMode,
     pub fee_basis_points: u16,
     pub payout_threshold: Amount,
+    /// Units FPPS sends in 24 hours at most, if limited, and what it sent in the last 24.
+    pub daily_payout_limit: Option<Amount>,
+    pub paid_last_day: Amount,
+    /// Every payout waits for the operator: the miners together found too few blocks.
+    pub payouts_held: bool,
     pub listening: Option<String>,
     pub error: Option<String>,
     pub work_error: Option<String>,
@@ -245,6 +255,11 @@ pub struct AccountView {
     /// Owed, in units; fractions of a unit stay owed until they add up.
     pub unpaid: Amount,
     pub paid: Amount,
+    /// The blocks its latest shares should have found, and those they did.
+    pub expected_blocks: f64,
+    pub found_blocks: u64,
+    /// Its payouts wait for the operator, as it found too few.
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -374,12 +389,16 @@ impl PoolHandle {
                 address: address.clone(),
                 unpaid: account.unpaid(),
                 paid: account.paid,
+                expected_blocks: account.expected(),
+                found_blocks: account.found,
+                held: account.held,
             })
             .collect::<Vec<_>>();
         accounts.sort_by(|left, right| {
             right
-                .unpaid
-                .cmp(&left.unpaid)
+                .held
+                .cmp(&left.held)
+                .then_with(|| right.unpaid.cmp(&left.unpaid))
                 .then_with(|| right.paid.cmp(&left.paid))
         });
         accounts.truncate(MAX_ACCOUNT_VIEWS);
@@ -412,6 +431,9 @@ impl PoolHandle {
             mode: preference.mode,
             fee_basis_points: preference.fee_basis_points,
             payout_threshold: preference.payout_threshold,
+            daily_payout_limit: preference.daily_payout_limit,
+            paid_last_day: ledger.sent_last_day(unix_time_secs()),
+            payouts_held: ledger.held,
             listening: status.listening.map(|address| address.to_string()),
             error: status.error,
             work_error: status.work_error,
@@ -504,6 +526,23 @@ impl PoolHandle {
             .ledger
             .lock()
             .expect("pool ledger lock poisoned")
+    }
+
+    /// Lets held payouts go on, of one address in hex or of all.
+    pub fn release(&self, address: Option<&str>) -> Result<()> {
+        let address = address
+            .map(|address| {
+                parse_worker(address)
+                    .filter(|(_, worker)| worker.is_empty())
+                    .map(|(address, _)| address)
+                    .context("an iuna address is 64 hex characters")
+            })
+            .transpose()?;
+        if !self.ledger().release(address.as_ref()) {
+            anyhow::bail!("the pool has no account for that address");
+        }
+        self.save_ledger(true);
+        Ok(())
     }
 
     fn credit(&self, address: &Address, credit: u128) {
@@ -713,11 +752,13 @@ fn payout_fee(recipients: usize) -> Amount {
     minimum_relay_fee(transaction_size(max_transaction_inputs(outputs), outputs))
 }
 
-/// One payout round. It first settles the payouts already sent, as [`settle_payouts`] says. Then it pays every miner owed the threshold in one Ledger transaction from the
-/// node wallet, one output each; the pool pays the fee. When the wallet cannot cover them all,
-/// the most owed waits and the rest are tried again, so one large balance never holds up the
-/// others. A miner's credit drops by what it was sent once the node accepted the transaction,
-/// and the ledger is saved at once, so a restart never pays twice.
+/// One payout round. It first settles the payouts already sent, as [`settle_payouts`] says, and
+/// holds those of miners that seem to withhold blocks. Then it pays every other miner owed the
+/// threshold in one Ledger transaction from the node wallet, one output each; the pool pays the
+/// fee. What the daily limit and the wallet allow goes to the least owed first, and the rest as a
+/// part to the next, so one large balance never holds up the others. A miner's credit drops by
+/// what it was sent once the node accepted the transaction, and the ledger is saved at once, so a
+/// restart never pays twice.
 async fn pay_due(
     handle: &PoolHandle,
     node: &SharedConsensusNode,
@@ -725,29 +766,89 @@ async fn pay_due(
     relay: Option<&ConsensusRelay>,
 ) {
     let mut node = node.lock().await;
-    if settle_payouts(handle, &mut node, relay) {
+    let settled = settle_payouts(handle, &mut node, relay);
+    let newly_held = handle.ledger().hold_withholders();
+    if settled || newly_held {
         handle.save_ledger(true);
     }
-    let due = handle.ledger().due(handle.preference().payout_threshold);
+    let mut notes = Vec::new();
+    let (all_held, held) = {
+        let ledger = handle.ledger();
+        let held = ledger.accounts.values().filter(|account| account.held);
+        (ledger.held, held.count())
+    };
+    if all_held {
+        notes.push(
+            "all payouts are on hold: the miners together found too few blocks for their shares"
+                .to_owned(),
+        );
+    }
+    if held > 0 {
+        notes.push(format!(
+            "{} on hold: too few blocks found for the shares",
+            miners(held, "is", "are")
+        ));
+    }
+    if newly_held {
+        eprintln!("mining pool: {}", notes.join("; "));
+    }
+    if !all_held {
+        notes.extend(pay_round(handle, &mut node, wallet, relay));
+    }
+    handle.set_payout_error((!notes.is_empty()).then(|| notes.join("; ")));
+}
+
+fn miners(count: usize, one: &str, more: &str) -> String {
+    if count == 1 {
+        format!("1 miner {one}")
+    } else {
+        format!("{count} miners {more}")
+    }
+}
+
+/// Pays who is owed the threshold. Returns why it could not pay everyone.
+fn pay_round(
+    handle: &PoolHandle,
+    node: &mut Node<ConsensusChainStore>,
+    wallet: &PayoutWallet,
+    relay: Option<&ConsensusRelay>,
+) -> Option<String> {
+    let preference = handle.preference();
+    let due = handle.ledger().due(preference.payout_threshold);
     if due.is_empty() {
-        handle.set_payout_error(None);
-        return;
+        return None;
     }
     let Some(wallet) = wallet() else {
-        handle.set_payout_error(Some(format!(
-            "{} miner{} owed a payout: unlock the node wallet to pay",
-            due.len(),
-            if due.len() == 1 { " is" } else { "s are" }
-        )));
-        return;
+        return Some(format!(
+            "{} owed a payout: unlock the node wallet to pay",
+            miners(due.len(), "is", "are")
+        ));
     };
-    // Most owed first, which is also the order they are left out in.
-    let mut batch = due
-        .into_iter()
-        .take(MAX_PAYOUT_RECIPIENTS)
-        .collect::<VecDeque<_>>();
-    let mut waiting = 0;
-    let mut refusal = None;
+    let owed = due.iter().copied().collect::<HashMap<_, _>>();
+    let left_today = preference.daily_payout_limit.map_or(Amount::MAX, |limit| {
+        limit.saturating_sub(handle.ledger().sent_last_day(unix_time_secs()))
+    });
+    let spendable = wallet
+        .available(node.chain().tip(), &node.reserved_inputs())
+        .saturating_sub(payout_fee(MAX_PAYOUT_RECIPIENTS));
+    let mut batch = plan_payouts(due, left_today.min(spendable));
+    // Within the budget, those beyond the limit of one transaction only wait for the next round.
+    let short = batch.len() < owed.len()
+        || batch
+            .iter()
+            .any(|(address, amount)| owed.get(address) != Some(amount));
+    let mut paid_in_full = batch
+        .iter()
+        .filter(|(address, amount)| owed.get(address) == Some(amount))
+        .count();
+    let mut reason = short.then(|| {
+        if left_today <= spendable {
+            "the daily payout limit is reached".to_owned()
+        } else {
+            "insufficient available balance".to_owned()
+        }
+    });
+    batch.truncate(MAX_PAYOUT_RECIPIENTS);
     while !batch.is_empty() {
         let outputs = batch
             .iter()
@@ -756,12 +857,7 @@ async fn pay_due(
                 value: *amount,
             })
             .collect::<Vec<_>>();
-        match wallet.submit_payment(
-            &mut node,
-            &outputs,
-            payout_fee(outputs.len()),
-            "This payout",
-        ) {
+        match wallet.submit_payment(node, &outputs, payout_fee(outputs.len()), "This payout") {
             Ok(receipt) => {
                 let transaction = node.pending_transaction(&receipt.id).cloned();
                 let height = node.status().height;
@@ -797,19 +893,23 @@ async fn pay_due(
                 break;
             }
             Err(refused) => {
-                refusal = Some(refused);
-                batch.pop_front();
-                waiting += 1;
+                // Too many small wallet outputs, say: the rest may still fit without the largest.
+                if let Some((address, amount)) = batch.pop()
+                    && owed.get(&address) == Some(&amount)
+                {
+                    paid_in_full -= 1;
+                }
+                reason = Some(format!("{refused:#}"));
             }
         }
     }
-    handle.set_payout_error(refusal.map(|refused| {
+    reason.map(|reason| {
+        let waiting = owed.len() - paid_in_full;
         format!(
-            "{waiting} miner{} wait{} for a payout: {refused:#}",
-            if waiting == 1 { "" } else { "s" },
-            if waiting == 1 { "s" } else { "" }
+            "{} for a payout: {reason}",
+            miners(waiting, "waits", "wait")
         )
-    }));
+    })
 }
 
 /// Settles pending payouts against the node's chain and mempool. Returns whether any changed.
@@ -829,8 +929,8 @@ fn settle_payouts(
     }
     let chain = node.chain();
     let tip_height = chain.tip().height;
-    // Where each pending transaction not in the mempool was mined, walking down from the tip no
-    // further than the oldest of them could be.
+    // Where each pending transaction not in the mempool was mined, walking down from the tip to a
+    // margin below where the oldest of them was sent.
     let unmined = pending
         .iter()
         .filter_map(|(transaction, sent_at)| {
@@ -841,6 +941,7 @@ fn settle_payouts(
     let Some(lowest) = unmined.iter().map(|(_, _, sent_at)| *sent_at).min() else {
         return false;
     };
+    let lowest = lowest.saturating_sub(PAYOUT_SCAN_MARGIN);
     let mut mined_at = HashMap::new();
     let mut spent_at = BTreeMap::new();
     let mut hash = chain.tip_hash();
@@ -848,7 +949,7 @@ fn settle_payouts(
     let mut complete = false;
     while let Some(block) = chain.block(&hash) {
         let height = block.header.height;
-        if height <= lowest {
+        if height < lowest {
             complete = true;
             break;
         }
@@ -866,6 +967,7 @@ fn settle_payouts(
             spent_at.insert(input.previous_output.clone(), height);
         }
         let Some(parent) = block.header.parent else {
+            complete = true;
             break;
         };
         hash = parent;
@@ -923,6 +1025,8 @@ fn share_price(parent: &ConsensusState, payout: Amount) -> Amount {
 /// One block template for the miners of one payout key.
 struct Job {
     block: HeartbeatBlock,
+    /// The template's hash, which tells it from any other.
+    template: Hash,
     coinbase_prefix: String,
     coinbase_suffix: String,
     previous_hash: String,
@@ -952,6 +1056,7 @@ impl Job {
             network_difficulty: difficulty_of(&block.header.target),
             share_value,
             prepared_at,
+            template: block.hash(),
             block,
         }
     }
@@ -1215,6 +1320,9 @@ struct SentJob {
     difficulty: f64,
 }
 
+/// The extranonce, nonce and version of each share counted on one template.
+type CountedShares = HashSet<(u64, u32, u32)>;
+
 struct Session {
     handle: PoolHandle,
     board: Arc<WorkBoard>,
@@ -1241,9 +1349,8 @@ struct Session {
     announced: Option<f64>,
     jobs: VecDeque<(String, SentJob)>,
     next_job: u64,
-    /// The shares already counted on `seen_parent`.
-    seen: HashSet<(u64, u32, u32, u32)>,
-    seen_parent: Option<Hash>,
+    /// The shares already counted per template, the one sent last at the back.
+    seen: VecDeque<(Hash, CountedShares)>,
     window_started: Instant,
     window_shares: u32,
     rejections_in_a_row: u32,
@@ -1281,8 +1388,7 @@ impl Session {
             announced: None,
             jobs: VecDeque::new(),
             next_job: 0,
-            seen: HashSet::new(),
-            seen_parent: None,
+            seen: VecDeque::new(),
             window_started: Instant::now(),
             window_shares: 0,
             rejections_in_a_row: 0,
@@ -1547,11 +1653,16 @@ impl Session {
         {
             self.jobs.clear();
         }
-        // Only a new parent makes old shares worthless. Another authorize also asks for clean work,
-        // but on the same template, where forgetting them would let one share be paid again.
-        if self.seen_parent != Some(job.parent()) {
-            self.seen_parent = Some(job.parent());
-            self.seen.clear();
+        // Another authorize sends the same template again. Forgetting its shares then would let one
+        // be paid twice, so they go only once many later templates were sent.
+        let shares = match self.seen.iter().position(|(id, _)| *id == job.template) {
+            Some(index) => self.seen.remove(index).map(|(_, shares)| shares),
+            None => None,
+        };
+        self.seen
+            .push_back((job.template, shares.unwrap_or_default()));
+        while self.seen.len() > MAX_SEEN_TEMPLATES {
+            self.seen.pop_front();
         }
         // A share above the network difficulty would hide blocks the miner found. Below
         // [`MIN_DIFFICULTY`] that is the network's: firmware that refuses it keeps its previous
@@ -1675,8 +1786,12 @@ impl Session {
             return Err(Rejection::LowDifficulty);
         }
         // Only shares that count are remembered, so the set grows no faster than the difficulty
-        // allows. Jobs of one template differ only in difficulty, so the job ID is not part of it.
-        if !self.seen.insert((extranonce, nonce, version, job.time)) {
+        // allows. Jobs of one template differ only in difficulty, so they share one set.
+        let Some((_, seen)) = self.seen.iter_mut().find(|(id, _)| *id == job.template) else {
+            self.count(|miner| miner.stale += 1);
+            return Err(Rejection::Stale);
+        };
+        if !seen.insert((extranonce, nonce, version)) {
             self.count(|miner| miner.rejected += 1);
             return Err(Rejection::Duplicate);
         }
@@ -1685,6 +1800,11 @@ impl Session {
             self.handle.credit(
                 &address,
                 share_credit(required, job.network_difficulty, payout, fee_basis_points),
+            );
+            self.handle.ledger().count_work(
+                &address,
+                required / job.network_difficulty,
+                hash <= block.header.target,
             );
         }
         let now = Instant::now();
@@ -2318,6 +2438,7 @@ mod tests {
                 mode,
                 fee_basis_points,
                 payout_threshold: DEFAULT_PAYOUT_THRESHOLD,
+                daily_payout_limit: None,
                 stats_port: None,
             },
             Some(directory.path().join("pool.json")),
@@ -2526,7 +2647,7 @@ mod tests {
             })
             .unwrap();
         // The test genesis output holds 1 IUNA, which is all the wallet has: it cannot pay the
-        // three together, so the most owed waits and the other two are paid.
+        // three together, so the most owed gets a part and the other two all of it.
         let (large, second, short) = ([0x6b; 32], [0x7c; 32], [0x8d; 32]);
         let units = |amount: Amount| u128::from(amount) * CREDIT_PER_UNIT;
         handle.credit(&large, units(UNITS_PER_IUNA * 7 / 10));
@@ -2557,18 +2678,23 @@ mod tests {
             "{:?}",
             view.payout_error
         );
-        assert_eq!(view.payouts.len(), 2);
+        assert_eq!(view.payouts.len(), 3);
         assert_eq!(view.payouts[0].transaction, view.payouts[1].transaction);
+        let part = UNITS_PER_IUNA * 13 / 20 - payout_fee(MAX_PAYOUT_RECIPIENTS);
+        assert_eq!(handle.ledger().accounts[&hex(&large)].paid, part);
         assert!(
             view.payouts
                 .iter()
                 .all(|payout| payout.status == PayoutStatus::Pending
-                    && payout.fee == payout_fee(2))
+                    && payout.fee == payout_fee(3))
         );
         let paid = handle.ledger().accounts[&hex(&MINER)].clone();
         assert_eq!((paid.credit, paid.paid), (7, UNITS_PER_IUNA / 5));
-        // The most owed waits, and the one just short of the threshold too.
-        assert_eq!(view.owed, UNITS_PER_IUNA * 7 / 10 + UNITS_PER_IUNA / 10 - 1);
+        // The rest of the most owed waits, and the one just short of the threshold too.
+        assert_eq!(
+            view.owed,
+            UNITS_PER_IUNA * 7 / 10 - part + UNITS_PER_IUNA / 10 - 1
+        );
         let transaction_id: Hash = decode_hex(&view.payouts[0].transaction)
             .unwrap()
             .try_into()
@@ -2593,7 +2719,7 @@ mod tests {
 
         // Paid miners are not paid again while their payout is pending.
         pay_due(&handle, &node, &unlocked, None).await;
-        assert_eq!(handle.view().payouts.len(), 2);
+        assert_eq!(handle.view().payouts.len(), 3);
     }
 
     #[tokio::test]
@@ -3102,6 +3228,11 @@ mod tests {
         assert_eq!((view.owed, view.payouts.len()), (0, 1));
         assert_eq!(view.payouts[0].status, PayoutStatus::Pending);
 
+        // As after a reorg that mines the other spend below the height the payout was sent at.
+        for payout in &mut handle.ledger().payouts {
+            payout.sent_at_height += 100;
+        }
+
         // Another spend of its input wins. Only once that is deep is the miner owed again.
         let (node, _copy) = reopened(&directory);
         wallet
@@ -3136,5 +3267,46 @@ mod tests {
             );
         }
         assert!(handle.ledger().transactions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_daily_limit_and_a_hold_stop_payouts_and_say_so() {
+        let (pool, node, _directory) = pool_on_stratum_heights(0).await;
+        let handle = PoolHandle::new(pool.preference(), None);
+        let limit = UNITS_PER_IUNA / 4;
+        handle
+            .set_preference(PoolPreference {
+                payout_threshold: UNITS_PER_IUNA / 10,
+                daily_payout_limit: Some(limit),
+                ..handle.preference()
+            })
+            .unwrap();
+        let wallet = Arc::new(Wallet::from_seed(GENESIS_SEED));
+        let unlocked: PayoutWallet = Arc::new(move || Some(Arc::clone(&wallet)));
+        handle.credit(&MINER, u128::from(UNITS_PER_IUNA) * CREDIT_PER_UNIT);
+
+        // A miner on hold gets nothing until the operator releases it.
+        for _ in 0..15 {
+            handle.ledger().count_work(&MINER, 1.0, false);
+        }
+        pay_due(&handle, &node, &unlocked, None).await;
+        let view = handle.view();
+        assert!(view.payouts.is_empty() && view.accounts[0].held);
+        assert!(view.payout_error.unwrap().starts_with("1 miner is on hold"));
+        assert!(handle.release(Some("xyz")).is_err());
+        assert!(handle.release(Some(&"ab".repeat(32))).is_err());
+        handle.release(Some(&hex(&MINER))).unwrap();
+
+        // Then only what the limit leaves, once.
+        for _ in 0..2 {
+            pay_due(&handle, &node, &unlocked, None).await;
+            let view = handle.view();
+            assert_eq!(view.payouts.len(), 1);
+            assert_eq!((view.payouts[0].amount, view.paid_last_day), (limit, limit));
+            assert_eq!(
+                view.payout_error.as_deref(),
+                Some("1 miner waits for a payout: the daily payout limit is reached")
+            );
+        }
     }
 }

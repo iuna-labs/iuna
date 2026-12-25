@@ -234,6 +234,7 @@
         ["Last share", time(miner.last_share_at)],
         ...(poolView.mode === "solo" ? [["Expected time per block", blockTime(miner.hashrate)]] : []),
         ...(earns ? [["Owed", iuna(miner.unpaid)], ["Paid", iuna(miner.paid)]] : []),
+        ...(miner.held ? [["Payouts", "On hold by the operator"]] : []),
       ]);
       rows(byId("miner-block-rows"), blockRows(miner.blocks));
       byId("miner-blocks").hidden = miner.blocks.length === 0;
