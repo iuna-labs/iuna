@@ -5,7 +5,17 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
-## [0.6.47] - 2026-12-25
+## [0.6.48] - 2026-12-26
+
+### Added
+
+- shorten long lists on the status page
+
+### Documentation
+
+- thank radbnl for the FPPS pool findings
+
+## [0.6.47] - 2026-12-26
 
 ### Added
 
