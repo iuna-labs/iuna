@@ -177,8 +177,10 @@ pub struct PoolSettingsRequest {
     pub stats_port: Option<Option<u16>>,
 }
 
-/// Lets held FPPS payouts go on: those of one address in hex, or all without one.
+/// Lets held FPPS payouts go on: those of one address in hex, or without one lifts the hold on
+/// all payouts. A misspelled field is refused, as it would otherwise mean the latter.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PoolReleaseRequest {
     #[serde(default)]
     pub address: Option<String>,
@@ -4370,6 +4372,17 @@ mod tests {
                 },
             )])
         );
+    }
+
+    #[test]
+    fn a_pool_release_with_a_misspelled_field_is_refused() {
+        let parse = serde_json::from_str::<PoolReleaseRequest>;
+        assert!(parse(r#"{"adress":"ab"}"#).is_err());
+        assert_eq!(
+            parse(r#"{"address":"ab"}"#).unwrap().address.as_deref(),
+            Some("ab")
+        );
+        assert_eq!(parse("{}").unwrap().address, None);
     }
 
     #[tokio::test]

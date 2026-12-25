@@ -134,6 +134,8 @@ struct PoolShared {
     /// What FPPS miners earned and were paid, saved next to the preference.
     ledger: StdMutex<PoolLedger>,
     ledger_path: Option<PathBuf>,
+    /// Held from copying the ledger until the copy is written, so no older one replaces a newer.
+    ledger_saves: StdMutex<()>,
     /// Credit came in since the ledger was last saved.
     ledger_dirty: AtomicBool,
     /// Why the last payout round could not pay everyone it owed.
@@ -338,6 +340,7 @@ impl PoolHandle {
                 network_difficulty: StdMutex::default(),
                 ledger: StdMutex::new(ledger),
                 ledger_path,
+                ledger_saves: StdMutex::default(),
                 ledger_dirty: AtomicBool::new(false),
                 payout_error: StdMutex::default(),
                 limits,
@@ -389,8 +392,8 @@ impl PoolHandle {
                 address: address.clone(),
                 unpaid: account.unpaid(),
                 paid: account.paid,
-                expected_blocks: account.expected(),
-                found_blocks: account.found,
+                expected_blocks: account.luck.expected(),
+                found_blocks: account.luck.found,
                 held: account.held,
             })
             .collect::<Vec<_>>();
@@ -528,7 +531,7 @@ impl PoolHandle {
             .expect("pool ledger lock poisoned")
     }
 
-    /// Lets held payouts go on, of one address in hex or of all.
+    /// Lets the payouts of one address in hex go on, or lifts the hold on all payouts.
     pub fn release(&self, address: Option<&str>) -> Result<()> {
         let address = address
             .map(|address| {
@@ -560,6 +563,11 @@ impl PoolHandle {
 
     /// Writes the ledger when it changed, or always when `force`, as after a payout.
     fn save_ledger(&self, force: bool) {
+        let _saving = self
+            .shared
+            .ledger_saves
+            .lock()
+            .expect("pool ledger save lock poisoned");
         let dirty = self.shared.ledger_dirty.swap(false, Ordering::Relaxed);
         let Some(path) = &self.shared.ledger_path else {
             return;

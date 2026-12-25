@@ -1136,7 +1136,7 @@ window.iunaApp = function iunaApp() {
       }
     },
 
-    // Without an address, every payout on hold goes on.
+    // Without an address, the hold on all payouts ends; single addresses stay on hold.
     async releasePoolPayouts(address = null) {
       if (this.poolForm.busy) return;
       this.poolForm.busy = true;

@@ -78,11 +78,44 @@ pub const DEFAULT_DAILY_PAYOUT_LIMIT: Amount = 1_000 * UNITS_PER_IUNA;
 
 /// Expected blocks are counted in parts of this many.
 const WORK_PER_BLOCK: u64 = 1_000_000_000_000;
-/// Work and blocks are halved once an address has this many blocks' worth of work, so a long
-/// honest past cannot cover for much withholding later.
+/// Work and blocks are halved once they reach this many blocks' worth of work, so a long honest
+/// past cannot cover for much withholding later.
 const LUCK_WINDOW_BLOCKS: u64 = 400;
 /// Luck worse than one in a million, as its natural logarithm, holds payouts.
 const LUCK_LIMIT: f64 = 13.8;
+
+/// The blocks that shares stand for and those they found, of one address or all together.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Luck {
+    /// In parts of [`WORK_PER_BLOCK`].
+    work: u64,
+    pub found: u64,
+}
+
+impl Luck {
+    /// How many blocks the shares should have found.
+    pub fn expected(&self) -> f64 {
+        self.work as f64 / WORK_PER_BLOCK as f64
+    }
+
+    fn count(&mut self, work: u64, found: bool) {
+        self.work = self.work.saturating_add(work);
+        self.found += u64::from(found);
+        if self.work >= LUCK_WINDOW_BLOCKS * WORK_PER_BLOCK {
+            self.work /= 2;
+            self.found = self.found.div_ceil(2);
+        }
+    }
+
+    fn remove(&mut self, other: &Self) {
+        self.work = self.work.saturating_sub(other.work);
+        self.found = self.found.saturating_sub(other.found);
+    }
+
+    fn withholds(&self) -> bool {
+        withholds(self.expected(), self.found)
+    }
+}
 
 /// Whether finding only `found` blocks in work worth `expected` is too unlikely for an honest
 /// miner. The Chernoff bound of the Poisson distribution overstates that chance, so this errs on
@@ -170,6 +203,10 @@ pub struct PoolLedger {
     /// All payouts wait for the operator: the miners together found too few blocks.
     #[serde(default)]
     pub held: bool,
+    /// Of every address not on hold together. It has a window of its own: added up from the
+    /// accounts, all past miners would cover for one that spreads over new addresses.
+    #[serde(default)]
+    luck: Luck,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -178,11 +215,8 @@ pub struct PoolAccount {
     pub credit: u128,
     /// Sent so far, in units, pending payouts included.
     pub paid: Amount,
-    /// The blocks its shares stand for, in parts of [`WORK_PER_BLOCK`], and those it found.
     #[serde(default)]
-    work: u64,
-    #[serde(default)]
-    pub found: u64,
+    pub luck: Luck,
     /// Its payouts wait for the operator: it found too few blocks for its shares.
     #[serde(default)]
     pub held: bool,
@@ -192,15 +226,6 @@ impl PoolAccount {
     /// The whole units the account is owed.
     pub fn unpaid(&self) -> Amount {
         Amount::try_from(self.credit / CREDIT_PER_UNIT).unwrap_or(Amount::MAX)
-    }
-
-    /// How many blocks its shares should have found.
-    pub fn expected(&self) -> f64 {
-        self.work as f64 / WORK_PER_BLOCK as f64
-    }
-
-    fn forget_luck(&mut self) {
-        (self.work, self.found, self.held) = (0, 0, false);
     }
 }
 
@@ -248,11 +273,9 @@ impl PoolLedger {
             return;
         };
         let work = (chance.clamp(0.0, 1.0) * WORK_PER_BLOCK as f64) as u64;
-        account.work = account.work.saturating_add(work);
-        account.found += u64::from(found);
-        if account.work >= LUCK_WINDOW_BLOCKS * WORK_PER_BLOCK {
-            account.work /= 2;
-            account.found = account.found.div_ceil(2);
+        account.luck.count(work, found);
+        if !account.held {
+            self.luck.count(work, found);
         }
     }
 
@@ -261,37 +284,35 @@ impl PoolLedger {
     /// whether that held anything new.
     pub fn hold_withholders(&mut self) -> bool {
         let mut changed = false;
-        let (mut expected, mut found) = (0.0, 0);
         for account in self.accounts.values_mut() {
-            if !account.held && withholds(account.expected(), account.found) {
+            if !account.held && account.luck.withholds() {
                 account.held = true;
+                self.luck.remove(&account.luck);
                 changed = true;
             }
-            if !account.held {
-                expected += account.expected();
-                found += account.found;
-            }
         }
-        if !self.held && withholds(expected, found) {
+        if !self.held && self.luck.withholds() {
             self.held = true;
             changed = true;
         }
         changed
     }
 
-    /// Lets the payouts of `address` go on, or all of them without one, and counts its blocks
-    /// anew. Returns whether there is such an account.
+    /// Lets the payouts of `address` go on and counts its blocks anew. Without one it lifts the
+    /// hold on all payouts, but not that of single addresses. Returns whether there is such an
+    /// account.
     pub fn release(&mut self, address: Option<&Address>) -> bool {
         match address {
             Some(address) => match self.accounts.get_mut(&hex(address)) {
-                Some(account) => account.forget_luck(),
+                Some(account) => {
+                    account.held = false;
+                    account.luck = Luck::default();
+                }
                 None => return false,
             },
             None => {
                 self.held = false;
-                self.accounts
-                    .values_mut()
-                    .for_each(PoolAccount::forget_luck);
+                self.luck = Luck::default();
             }
         }
         true
@@ -384,6 +405,9 @@ impl PoolLedger {
             if payout.transaction == transaction && payout.status == PayoutStatus::Pending {
                 payout.status = PayoutStatus::Dropped;
                 returned.push((payout.address.clone(), payout.amount));
+                if let Some(sent) = self.sent.get_mut(&(payout.paid_at / 3_600)) {
+                    *sent = sent.saturating_sub(payout.amount);
+                }
             }
         }
         for (address, amount) in returned {
@@ -681,6 +705,44 @@ mod tests {
         assert!(ledger.accounts.values().all(|account| !account.held));
         assert!(ledger.release(None));
         assert!(!ledger.held && !ledger.hold_withholders());
+
+        // Lifting that hold leaves an address with one of its own on hold.
+        for _ in 0..15 {
+            ledger.count_work(&[0; 32], 1.0, false);
+        }
+        assert!(ledger.hold_withholders());
+        assert!(!ledger.held && ledger.accounts[&hex(&[0; 32])].held);
+        assert!(ledger.release(None));
+        assert!(ledger.accounts[&hex(&[0; 32])].held);
+    }
+
+    #[test]
+    fn past_miners_do_not_cover_for_withholding_over_new_addresses() {
+        let mut ledger = PoolLedger::default();
+        for index in 0..50 {
+            ledger.credit(&[index; 32], CREDIT_PER_UNIT);
+            for _ in 0..300 {
+                ledger.count_work(&[index; 32], 1.0, true);
+            }
+        }
+        for index in 100..115 {
+            ledger.credit(&[index; 32], CREDIT_PER_UNIT);
+            for _ in 0..10 {
+                ledger.count_work(&[index; 32], 1.0, false);
+            }
+        }
+        assert!(ledger.hold_withholders());
+        assert!(ledger.held);
+    }
+
+    #[test]
+    fn a_dropped_payout_gives_its_part_of_the_daily_limit_back() {
+        let mut ledger = PoolLedger::default();
+        let now = 1_700_000_000;
+        ledger.record_payout(&[1; 32], 7, 0, "aa".repeat(32), now, 0);
+        ledger.record_payout(&[2; 32], 5, 0, "bb".repeat(32), now, 0);
+        ledger.drop_payout(&"aa".repeat(32));
+        assert_eq!(ledger.sent_last_day(now), 5);
     }
 
     #[test]

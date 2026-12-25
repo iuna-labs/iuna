@@ -424,9 +424,11 @@ bad luck less than once in a million, as with none in `14` expected blocks, the
 address is put on hold (`held`): it keeps earning, but is not paid. When all other
 addresses together fall that short, every payout is held (`payouts_held`).
 `payout_error` says so. `POST /api/pool/release` with `{ "address": "<address>" }`
-releases one address and `{}` everything; both start counting anew. On a node
-without operator access, stop it and set `held` to `false` and `work` and `found`
-to `0` in `pool-ledger.json`.
+releases one address, and `{}` lifts the hold on all payouts but leaves single
+addresses on hold; both start counting anew. On a node without operator access,
+stop it, set `held` to `false` and remove the `luck` next to it in
+`pool-ledger.json`. Anyone can mine under any address, so a stranger who withholds
+blocks can get an address held too; its miner earns those shares.
 
 Payouts need an
 unlocked wallet with enough spendable funds; until then miners stay owed and
