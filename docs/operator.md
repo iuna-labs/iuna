@@ -408,8 +408,10 @@ the threshold, in whole units, with one Ledger transaction from the node wallet
 with an output for each, at most `64`; the node pays the fee. When the wallet
 cannot cover them all, the most owed waits and the rest are paid. The credit
 drops and the ledger is saved as soon as the node accepts the transaction. A
-payout stays pending until its transaction is `6` Heartbeats deep; if it leaves
-the mempool without being mined, the amount is owed again. Payouts need an
+payout stays pending until its transaction is `6` Heartbeats deep. If the
+mempool loses it, the node sends the same transaction again; the amount is owed
+again only once another spend of its inputs is `6` deep, so nobody is paid
+twice. Payouts need an
 unlocked wallet with enough spendable funds; until then miners stay owed and
 `payout_error` says why. Switching back to `solo` keeps paying what is owed. As
 with any FPPS pool, a miner that withholds the blocks it finds still gets paid
@@ -419,7 +421,9 @@ The pool rolls BIP320's version bits, gives each connection 4 bytes of
 extranonce 1 with 4 bytes of extranonce 2, refreshes work on every new tip and
 every 30 seconds, and aims each connection at one share per 10 seconds without
 ever setting a share difficulty above the network's. A share must keep the job's
-`ntime`. A miner that finds no share for a minute gets a lower difficulty. The
+`ntime`. A miner that finds no share for a minute gets a lower difficulty. In
+`fpps` mode, where the difficulty sets the price of a share, a new one starts
+with the next template and a miner's `mining.suggest_difficulty` has no effect. The
 pool serves at most `512` connections, `16` from one IP address, and templates
 for `16` payout addresses. A connection that does not authorize within a minute, is silent for
 15 minutes, or sends `100` rejected shares in a row is closed. So is one without

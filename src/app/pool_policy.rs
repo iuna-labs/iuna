@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::consensus::{
     Address, Amount, LEDGER_TARGET_INTERVAL_HEARTBEATS, Network, REWARD_SHARE_DENOMINATOR,
-    RewardShare, UNITS_PER_IUNA,
+    RewardShare, Transaction, UNITS_PER_IUNA,
 };
 
 /// How a pool divides a block's Heartbeat payout. Solo pays through the header's reward split, so
@@ -118,6 +118,9 @@ pub struct PoolLedger {
     /// The latest payouts, oldest first.
     #[serde(default)]
     pub payouts: VecDeque<PoolPayout>,
+    /// The transactions of pending payouts by ID, to send again when the mempool loses them.
+    #[serde(default)]
+    pub transactions: BTreeMap<String, Transaction>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -141,7 +144,7 @@ pub enum PayoutStatus {
     /// In the mempool, or in the chain but not yet [`PAYOUT_CONFIRMATIONS`] deep.
     Pending,
     Confirmed,
-    /// Left the mempool without being mined; the amount is owed again.
+    /// Can no longer be mined; the amount is owed again.
     Dropped,
 }
 
@@ -232,6 +235,7 @@ impl PoolLedger {
     }
 
     pub fn confirm_payout(&mut self, transaction: &str) {
+        self.transactions.remove(transaction);
         for payout in &mut self.payouts {
             if payout.transaction == transaction && payout.status == PayoutStatus::Pending {
                 payout.status = PayoutStatus::Confirmed;
@@ -242,6 +246,7 @@ impl PoolLedger {
 
     /// A payout transaction that will not be mined: what it sent is owed again.
     pub fn drop_payout(&mut self, transaction: &str) {
+        self.transactions.remove(transaction);
         let mut returned = Vec::new();
         for payout in &mut self.payouts {
             if payout.transaction == transaction && payout.status == PayoutStatus::Pending {

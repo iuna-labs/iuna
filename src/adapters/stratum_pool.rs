@@ -54,7 +54,8 @@ const EXTRANONCE2_BYTES: usize = 4;
 const DIFFICULTY_ONE: f64 = 2.695_953_529_101_131e67;
 /// A connection that sends this many rejected shares in a row is closed: each costs hashing.
 const MAX_REJECTIONS_IN_A_ROW: u32 = 100;
-/// Where a miner starts unless it suggests a difficulty itself.
+/// Where a miner starts. In solo mode it may suggest another difficulty; FPPS pays by difficulty, so
+/// there only the pool sets it.
 const DEFAULT_DIFFICULTY: f64 = 1_024.0;
 /// Share difficulties are never set lower, which mining firmware may refuse.
 const MIN_DIFFICULTY: f64 = 1.0;
@@ -712,9 +713,7 @@ fn payout_fee(recipients: usize) -> Amount {
     minimum_relay_fee(transaction_size(max_transaction_inputs(outputs), outputs))
 }
 
-/// One payout round. It first settles the payouts already sent: confirmed once
-/// [`PAYOUT_CONFIRMATIONS`] deep, or owed again when their transaction left the mempool without
-/// being mined. Then it pays every miner owed the threshold in one Ledger transaction from the
+/// One payout round. It first settles the payouts already sent, as [`settle_payouts`] says. Then it pays every miner owed the threshold in one Ledger transaction from the
 /// node wallet, one output each; the pool pays the fee. When the wallet cannot cover them all,
 /// the most owed waits and the rest are tried again, so one large balance never holds up the
 /// others. A miner's credit drops by what it was sent once the node accepted the transaction,
@@ -726,7 +725,7 @@ async fn pay_due(
     relay: Option<&ConsensusRelay>,
 ) {
     let mut node = node.lock().await;
-    if settle_payouts(handle, &node) {
+    if settle_payouts(handle, &mut node, relay) {
         handle.save_ledger(true);
     }
     let due = handle.ledger().due(handle.preference().payout_threshold);
@@ -764,11 +763,7 @@ async fn pay_due(
             "This payout",
         ) {
             Ok(receipt) => {
-                if let (Some(relay), Some(transaction)) =
-                    (relay, node.pending_transaction(&receipt.id).cloned())
-                {
-                    relay.transactions(vec![transaction]);
-                }
+                let transaction = node.pending_transaction(&receipt.id).cloned();
                 let height = node.status().height;
                 let mut ledger = handle.ledger();
                 for (address, amount) in &batch {
@@ -781,8 +776,18 @@ async fn pay_due(
                         height,
                     );
                 }
+                if let Some(transaction) = &transaction {
+                    ledger
+                        .transactions
+                        .insert(hex(&receipt.id), transaction.clone());
+                }
                 drop(ledger);
+                // Saved before any other node hears of it, so a crash cannot forget a payout that
+                // is still mined.
                 handle.save_ledger(true);
+                if let (Some(relay), Some(transaction)) = (relay, transaction) {
+                    relay.transactions(vec![transaction]);
+                }
                 println!(
                     "mining pool: paid {} miner{} in {}",
                     batch.len(),
@@ -808,7 +813,16 @@ async fn pay_due(
 }
 
 /// Settles pending payouts against the node's chain and mempool. Returns whether any changed.
-fn settle_payouts(handle: &PoolHandle, node: &Node<ConsensusChainStore>) -> bool {
+///
+/// A payout is confirmed once [`PAYOUT_CONFIRMATIONS`] deep. One this node's mempool lost may still
+/// be mined by a node that kept it, so paying its miners anew could pay them twice: the same
+/// transaction is sent again instead. Its amounts are owed again only once another spend of one of
+/// its inputs is [`PAYOUT_CONFIRMATIONS`] deep.
+fn settle_payouts(
+    handle: &PoolHandle,
+    node: &mut Node<ConsensusChainStore>,
+    relay: Option<&ConsensusRelay>,
+) -> bool {
     let pending = handle.ledger().pending_transactions();
     if pending.is_empty() {
         return false;
@@ -828,11 +842,13 @@ fn settle_payouts(handle: &PoolHandle, node: &Node<ConsensusChainStore>) -> bool
         return false;
     };
     let mut mined_at = HashMap::new();
+    let mut spent_at = BTreeMap::new();
     let mut hash = chain.tip_hash();
     // Only a walk that reached `lowest` can tell a transaction was never mined.
     let mut complete = false;
     while let Some(block) = chain.block(&hash) {
-        if block.header.height <= lowest {
+        let height = block.header.height;
+        if height <= lowest {
             complete = true;
             break;
         }
@@ -841,28 +857,57 @@ fn settle_payouts(handle: &PoolHandle, node: &Node<ConsensusChainStore>) -> bool
             .iter()
             .flat_map(|sidecar| sidecar.transactions.iter())
         {
-            mined_at.insert(transaction.id(), block.header.height);
+            mined_at.insert(transaction.id(), height);
+            for input in &transaction.inputs {
+                spent_at.insert(input.previous_output.clone(), height);
+            }
+        }
+        for input in block.tickets.iter().flat_map(|ticket| &ticket.inputs) {
+            spent_at.insert(input.previous_output.clone(), height);
         }
         let Some(parent) = block.header.parent else {
             break;
         };
         hash = parent;
     }
-    let mut ledger = handle.ledger();
+    let deep = |height: &u64| tip_height + 1 - height >= PAYOUT_CONFIRMATIONS;
+    let mut lost = Vec::new();
     let mut changed = false;
-    for (transaction, id, _) in unmined {
-        match mined_at.get(&id) {
-            Some(height) if tip_height + 1 - height >= PAYOUT_CONFIRMATIONS => {
-                ledger.confirm_payout(&transaction);
+    let mut ledger = handle.ledger();
+    for (id_hex, id, _) in unmined {
+        if let Some(height) = mined_at.get(&id) {
+            if deep(height) {
+                ledger.confirm_payout(&id_hex);
                 changed = true;
             }
-            Some(_) => {}
-            None if !complete => {}
-            None => {
-                eprintln!("mining pool: payout {transaction} left the mempool unmined; owed again");
-                ledger.drop_payout(&transaction);
-                changed = true;
-            }
+            continue;
+        }
+        if !complete {
+            continue;
+        }
+        // Payouts from before the ledger kept transactions cannot be sent again.
+        let impossible = ledger.transactions.get(&id_hex).is_none_or(|transaction| {
+            transaction
+                .inputs
+                .iter()
+                .any(|input| spent_at.get(&input.previous_output).is_some_and(deep))
+        });
+        if impossible {
+            eprintln!("mining pool: payout {id_hex} can no longer be mined; owed again");
+            ledger.drop_payout(&id_hex);
+            changed = true;
+        } else {
+            lost.extend(ledger.transactions.get(&id_hex).cloned());
+        }
+    }
+    drop(ledger);
+    for transaction in lost {
+        // Refused while the mempool is full or another spend of its inputs is pending or recently
+        // mined: the next round tries again.
+        if node.submit_transaction(transaction.clone()).is_ok()
+            && let Some(relay) = relay
+        {
+            relay.transactions(vec![transaction]);
         }
     }
     changed
@@ -887,10 +932,16 @@ struct Job {
     /// For FPPS, the block's capped Heartbeat payout and the node's fee then in force, which
     /// price every share of this job.
     share_value: Option<(Amount, u16)>,
+    /// When its template was prepared; nobody could hash it before.
+    prepared_at: Instant,
 }
 
 impl Job {
-    fn new(block: HeartbeatBlock, share_value: Option<(Amount, u16)>) -> Self {
+    fn new(
+        block: HeartbeatBlock,
+        share_value: Option<(Amount, u16)>,
+        prepared_at: Instant,
+    ) -> Self {
         let (prefix, suffix) = block.header.coinbase_parts();
         Self {
             coinbase_prefix: hex(&prefix),
@@ -900,6 +951,7 @@ impl Job {
             time: block.header.timestamp as u32,
             network_difficulty: difficulty_of(&block.header.target),
             share_value,
+            prepared_at,
             block,
         }
     }
@@ -936,6 +988,7 @@ struct PreparedWork {
     work: PreparedHeartbeat,
     timestamp: u64,
     miner_public_key: PublicKey,
+    prepared_at: Instant,
 }
 
 #[derive(Default)]
@@ -1049,6 +1102,7 @@ impl WorkBoard {
 
     /// The node's next block, if Stratum may mine it.
     async fn prepare(&self) -> Result<PreparedWork> {
+        let prepared_at = Instant::now();
         let miner_public_key = (self.payout_key)().context(NO_PAYOUT_KEY)?;
         let work = self
             .node
@@ -1065,6 +1119,7 @@ impl WorkBoard {
             work,
             timestamp,
             miner_public_key,
+            prepared_at,
         })
     }
 
@@ -1083,7 +1138,7 @@ impl WorkBoard {
                     share_price(prepared.work.parent(), payout),
                     preference.fee_basis_points,
                 ));
-                let job = Job::new(block, share_value);
+                let job = Job::new(block, share_value, prepared.prepared_at);
                 *self
                     .handle
                     .shared
@@ -1174,6 +1229,12 @@ struct Session {
     /// The template key this connection is counted under on the board.
     key: Option<Address>,
     difficulty: f64,
+    /// Whether shares are paid by their difficulty. A miner that could change it after hashing
+    /// would price each share by its luck, so then only vardiff sets it, and never for a template
+    /// that exists already.
+    pays_per_share: bool,
+    /// The difficulty vardiff chose, and when, until a later template takes it. FPPS only.
+    aimed: Option<(f64, Instant)>,
     /// The network difficulty of the last job sent; vardiff never aims above it.
     network_difficulty: f64,
     /// The difficulty the miner was last told, so it is resent only when it changes.
@@ -1199,6 +1260,7 @@ impl Session {
         connections: Arc<ConnectionSlots>,
     ) -> Self {
         let id = board.next_session.fetch_add(1, Ordering::Relaxed);
+        let pays_per_share = handle.preference().mode.pays_per_share();
         let extranonce1 = board.next_extranonce.fetch_add(1, Ordering::Relaxed);
         Self {
             handle,
@@ -1213,6 +1275,8 @@ impl Session {
             worker: None,
             key: None,
             difficulty: DEFAULT_DIFFICULTY,
+            pays_per_share,
+            aimed: None,
             network_difficulty: f64::INFINITY,
             announced: None,
             jobs: VecDeque::new(),
@@ -1354,6 +1418,8 @@ impl Session {
                 )]
             }
             "mining.authorize" => self.authorize(&id, &params).await,
+            // Accepted without effect, so firmware does not stop over an error.
+            "mining.suggest_difficulty" if self.pays_per_share => vec![reply(&id, json!(true))],
             "mining.suggest_difficulty" => {
                 if let Some(suggested) = params.first().and_then(Value::as_f64)
                     && suggested.is_finite()
@@ -1491,6 +1557,15 @@ impl Session {
         // [`MIN_DIFFICULTY`] that is the network's: firmware that refuses it keeps its previous
         // difficulty, and every share it then sends is a block anyway.
         self.network_difficulty = job.network_difficulty;
+        if let Some((aimed, at)) = self.aimed
+            && at <= job.prepared_at
+        {
+            self.difficulty = aimed;
+            self.aimed = None;
+            // The window so far measured the old difficulty.
+            self.window_started = Instant::now();
+            self.window_shares = 0;
+        }
         let difficulty = self
             .difficulty
             .max(MIN_DIFFICULTY)
@@ -1558,10 +1633,12 @@ impl Session {
         };
         let job = Arc::clone(&sent.job);
         // Some firmware applies a lower difficulty to work it already has, so a share counts
-        // when it meets the lower of the job's and the current one.
-        let required = self
-            .announced
-            .map_or(sent.difficulty, |announced| sent.difficulty.min(announced));
+        // when it meets the lower of the job's and the current one. Not in FPPS, where that would
+        // reprice work already done.
+        let required = match self.announced {
+            Some(announced) if !self.pays_per_share => sent.difficulty.min(announced),
+            _ => sent.difficulty,
+        };
         if self.board.current_tip().await != Some(job.parent()) {
             self.count(|miner| miner.stale += 1);
             return Err(Rejection::Stale);
@@ -1703,7 +1780,8 @@ impl Session {
         Ok(Vec::new())
     }
 
-    /// Aims the difficulty by the window so far and starts a new one. Returns whether it changed.
+    /// Aims the difficulty by the window so far and starts a new one. Returns whether it changed;
+    /// in FPPS it does only with the next template.
     fn re_aim(&mut self) -> bool {
         let elapsed = self.window_started.elapsed().as_secs_f64();
         let next = vardiff(
@@ -1715,6 +1793,13 @@ impl Session {
         self.window_started = Instant::now();
         self.window_shares = 0;
         let changed = next != self.difficulty;
+        if self.pays_per_share {
+            // One already waiting stays, or a fast miner would keep moving it past each template.
+            if changed && self.aimed.is_none() {
+                self.aimed = Some((next, Instant::now()));
+            }
+            return false;
+        }
         self.difficulty = next;
         changed
     }
@@ -2859,7 +2944,7 @@ mod tests {
         let prepared = board.prepare().await.unwrap();
         let mut block = board.build(&prepared, key).unwrap().block.clone();
         block.header.target = [0; 32];
-        let mut job = Job::new(block, Some((UNITS_PER_IUNA, 0)));
+        let mut job = Job::new(block, Some((UNITS_PER_IUNA, 0)), Instant::now());
         job.network_difficulty = DIFFICULTY;
         let job = Arc::new(job);
         {
@@ -2908,5 +2993,148 @@ mod tests {
         assert_eq!(share_price(parent, 40_000), 40_000);
         assert_eq!(share_price(parent, cap), cap);
         assert_eq!(share_price(parent, 1_000 * cap), cap);
+    }
+
+    #[tokio::test]
+    async fn an_fpps_miner_cannot_change_the_price_of_work_it_has() {
+        let (pool, node, _directory) = pool_in_mode(PoolMode::Fpps, 0, None).await;
+        let handle = PoolHandle::new(pool.preference(), None);
+        let board = Arc::new(WorkBoard::new(
+            handle.clone(),
+            node,
+            Arc::new(|| Some(POOL_KEY)),
+        ));
+        let key = PoolMode::Fpps.template_key(MINER);
+        let prepared = board.prepare().await.unwrap();
+        let block = board.build(&prepared, key).unwrap().block.clone();
+        let template = |prepared_at| {
+            let mut job = Job::new(block.clone(), Some((UNITS_PER_IUNA, 0)), prepared_at);
+            job.network_difficulty = 1e9;
+            Arc::new(job)
+        };
+        let first = template(Instant::now());
+        {
+            let mut state = board.state.lock().await;
+            state.tip = Some(first.parent());
+            state.jobs.insert(key, first);
+        }
+        let remote = SocketAddr::from(([127, 0, 0, 1], 4000));
+        let slots = Arc::new(ConnectionSlots::new(ConnectionLimits::default()));
+        slots.acquire(remote.ip()).unwrap();
+        let mut session = Session::new(handle, Arc::clone(&board), None, remote, slots);
+        let suggest = json!({ "id": 1, "method": "mining.suggest_difficulty", "params": [5e6] });
+        let sent = |session: &Session| session.jobs.back().unwrap().1.difficulty;
+
+        // Not by suggesting one, before or after it has the work, nor by authorizing again.
+        session.subscribed = true;
+        session.handle_message(suggest.clone()).await;
+        session.authorize(&json!(1), &[json!(hex(&MINER))]).await;
+        assert_eq!(sent(&session), DEFAULT_DIFFICULTY);
+        let replies = session.handle_message(suggest).await;
+        assert_eq!(replies, [reply(&json!(1), json!(true))]);
+        session.authorize(&json!(1), &[json!(hex(&MINER))]).await;
+        assert_eq!(sent(&session), DEFAULT_DIFFICULTY);
+
+        // Not by its share rate either: vardiff waits for a template prepared later.
+        session.window_shares = 29;
+        assert!(!session.retarget());
+        session.window_shares = 29;
+        assert!(!session.retarget());
+        session.new_work(false).await;
+        assert_eq!(sent(&session), DEFAULT_DIFFICULTY);
+        let later = template(Instant::now());
+        board.state.lock().await.jobs.insert(key, later);
+        session.new_work(false).await;
+        // Two full windows at one difficulty raise it once.
+        assert_eq!(sent(&session), DEFAULT_DIFFICULTY * 4.0);
+        assert!(session.aimed.is_none());
+    }
+
+    /// The node after a crash: the same chain and an empty mempool.
+    fn reopened(directory: &tempfile::TempDir) -> (SharedConsensusNode, tempfile::TempDir) {
+        let copy = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(directory.path()).unwrap() {
+            let entry = entry.unwrap();
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("chain.sqlite3")
+            {
+                std::fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+            }
+        }
+        let store = ConsensusChainStore::open(copy.path().join("chain.sqlite3")).unwrap();
+        (Arc::new(Mutex::new(Node::open(store).unwrap())), copy)
+    }
+
+    #[tokio::test]
+    async fn a_payout_the_mempool_lost_is_sent_again_and_not_paid_twice() {
+        let (pool, node, directory) = pool_on_stratum_heights(0).await;
+        // Its own handle, as the running pool settles payouts too.
+        let ledger = tempfile::tempdir().unwrap();
+        let path = ledger.path().join("pool.json");
+        let handle = PoolHandle::new(pool.preference(), Some(path.clone()));
+        handle.credit(&MINER, u128::from(UNITS_PER_IUNA / 2) * CREDIT_PER_UNIT);
+        handle
+            .set_preference(PoolPreference {
+                payout_threshold: UNITS_PER_IUNA / 10,
+                ..handle.preference()
+            })
+            .unwrap();
+        let wallet = Arc::new(Wallet::from_seed(GENESIS_SEED));
+        let unlocked: PayoutWallet = {
+            let wallet = Arc::clone(&wallet);
+            Arc::new(move || Some(Arc::clone(&wallet)))
+        };
+        pay_due(&handle, &node, &unlocked, None).await;
+        let id: Hash = decode_hex(&handle.view().payouts[0].transaction)
+            .unwrap()
+            .try_into()
+            .unwrap();
+
+        // The ledger on disk is enough to send the very same transaction again.
+        let handle = PoolHandle::new(handle.preference(), Some(path));
+        let (node, _copy) = reopened(&directory);
+        assert!(!node.lock().await.has_pending_transaction(&id));
+        pay_due(&handle, &node, &unlocked, None).await;
+        assert!(node.lock().await.has_pending_transaction(&id));
+        let view = handle.view();
+        assert_eq!((view.owed, view.payouts.len()), (0, 1));
+        assert_eq!(view.payouts[0].status, PayoutStatus::Pending);
+
+        // Another spend of its input wins. Only once that is deep is the miner owed again.
+        let (node, _copy) = reopened(&directory);
+        wallet
+            .submit_ticket(
+                &mut *node.lock().await,
+                TicketParameters {
+                    budget: minimum_ticket_budget(1, INITIAL_LEDGER_SUBSIDY).unwrap(),
+                    duration: 1,
+                    fee: 1_000,
+                    mining_public_key: [9; 32],
+                    lottery_seed: [1; 32],
+                },
+            )
+            .unwrap();
+        let locked: PayoutWallet = Arc::new(|| None);
+        for confirmations in 0..=PAYOUT_CONFIRMATIONS {
+            if confirmations > 0 {
+                let mut node = node.lock().await;
+                let prepared = node.prepare_next().unwrap();
+                let timestamp = prepared.timestamp(unix_time_secs()).unwrap();
+                let block = prepared.mine(timestamp, [3; 32]).unwrap();
+                assert!(node.submit_block(block, timestamp).unwrap());
+            }
+            pay_due(&handle, &node, &locked, None).await;
+            let settled = confirmations == PAYOUT_CONFIRMATIONS;
+            let view = handle.view();
+            assert_eq!(view.owed, if settled { UNITS_PER_IUNA / 2 } else { 0 });
+            assert_eq!(
+                view.payouts[0].status == PayoutStatus::Dropped,
+                settled,
+                "{confirmations}"
+            );
+        }
+        assert!(handle.ledger().transactions.is_empty());
     }
 }
