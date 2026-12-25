@@ -1172,7 +1172,9 @@ struct Session {
     announced: Option<f64>,
     jobs: VecDeque<(String, SentJob)>,
     next_job: u64,
+    /// The shares already counted on `seen_parent`.
     seen: HashSet<(u64, u32, u32, u32)>,
+    seen_parent: Option<Hash>,
     window_started: Instant,
     window_shares: u32,
     rejections_in_a_row: u32,
@@ -1208,6 +1210,7 @@ impl Session {
             jobs: VecDeque::new(),
             next_job: 0,
             seen: HashSet::new(),
+            seen_parent: None,
             window_started: Instant::now(),
             window_shares: 0,
             rejections_in_a_row: 0,
@@ -1469,6 +1472,11 @@ impl Session {
                 .is_some_and(|(_, sent)| sent.job.parent() != job.parent())
         {
             self.jobs.clear();
+        }
+        // Only a new parent makes old shares worthless. Another authorize also asks for clean work,
+        // but on the same template, where forgetting them would let one share be paid again.
+        if self.seen_parent != Some(job.parent()) {
+            self.seen_parent = Some(job.parent());
             self.seen.clear();
         }
         // A share above the network difficulty would hide blocks the miner found. Below
@@ -2825,5 +2833,61 @@ mod tests {
         target[2] = 0x01;
         let scaled = difficulty_of(&target) * 256.0 * 65_536.0 / 65_535.0;
         assert!((scaled - 1.0).abs() < 1e-3, "{scaled}");
+    }
+
+    #[tokio::test]
+    async fn authorizing_again_does_not_let_a_share_count_twice() {
+        const DIFFICULTY: f64 = 2e-5;
+        let (pool, node, _directory) = pool_in_mode(PoolMode::Fpps, 0, None).await;
+        let handle = PoolHandle::new(pool.preference(), None);
+        let board = Arc::new(WorkBoard::new(
+            handle.clone(),
+            node,
+            Arc::new(|| Some(POOL_KEY)),
+        ));
+        // At test difficulty every share is a block, which would move the tip. No hash meets this
+        // target, so the share leaves the template in place.
+        let key = PoolMode::Fpps.template_key(MINER);
+        let prepared = board.prepare().await.unwrap();
+        let mut block = board.build(&prepared, key).unwrap().block.clone();
+        block.header.target = [0; 32];
+        let mut job = Job::new(block, Some((UNITS_PER_IUNA, 0)));
+        job.network_difficulty = DIFFICULTY;
+        let job = Arc::new(job);
+        {
+            let mut state = board.state.lock().await;
+            state.tip = Some(job.parent());
+            state.jobs.insert(key, Arc::clone(&job));
+        }
+        let remote = SocketAddr::from(([127, 0, 0, 1], 4000));
+        let slots = Arc::new(ConnectionSlots::new(ConnectionLimits::default()));
+        slots.acquire(remote.ip()).unwrap();
+        let mut session = Session::new(handle.clone(), board, None, remote, slots);
+        session.subscribed = true;
+
+        let mut block = job.block.clone();
+        block.header.extranonce = u64::from(session.extranonce1) << 32;
+        while difficulty_of(&block.hash()) < DIFFICULTY {
+            block.header.nonce += 1;
+        }
+        // The second address shows that the share is spent for the whole connection.
+        for (round, address) in [MINER, MINER, [0x5b; 32]].iter().enumerate() {
+            let replies = session.authorize(&json!(1), &[json!(hex(address))]).await;
+            assert_eq!(replies[0]["result"], json!(true));
+            let share = [
+                json!("worker"),
+                json!(format!("{:x}", session.next_job)),
+                json!("00000000"),
+                json!(format!("{:08x}", job.time)),
+                json!(format!("{:08x}", block.header.nonce)),
+            ];
+            let result = session.submit(&share).await;
+            if round == 0 {
+                assert!(result.is_ok());
+            } else {
+                assert!(matches!(result, Err(Rejection::Duplicate)), "round {round}");
+            }
+            assert_eq!(handle.view().owed, UNITS_PER_IUNA);
+        }
     }
 }
