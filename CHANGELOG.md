@@ -5,6 +5,12 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.46] - 2026-12-25
+
+### Fixed
+
+- fix FPPS difficulty per template and resend lost payouts
+
 ## [0.6.45] - 2026-12-25
 
 ### Fixed
