@@ -4,6 +4,8 @@
 //! speaking this separate network contract. Winner-signed Ledger candidates are relayed as
 //! standalone objects; the unsigned deadline fallback is built deterministically by miners.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -126,6 +128,12 @@ impl CompactBlock {
     pub fn validate_shape(&self) -> Result<()> {
         if self.transaction_short_ids.len() > MAX_SHORT_IDS {
             bail!("compact block contains too many transaction short IDs");
+        }
+        // A block holds each transaction once. A repeated ID would make rebuilding it copy the same
+        // transaction every time, and the header does not commit to this list.
+        let unique = self.transaction_short_ids.iter().collect::<BTreeSet<_>>();
+        if unique.len() != self.transaction_short_ids.len() {
+            bail!("compact block repeats a transaction short ID");
         }
         if self.header.candidate_hash != self.sidecar_header.as_ref().map(CandidateHeader::hash) {
             bail!("compact block candidate commitment does not match its sidecar header");
@@ -403,6 +411,41 @@ mod tests {
         assert_ne!(
             short_transaction_id([1; 32], transaction),
             short_transaction_id([2; 32], transaction)
+        );
+    }
+
+    #[test]
+    fn a_repeated_transaction_short_id_is_refused() {
+        let chain = Chain::from_genesis().unwrap();
+        let candidate = CandidateHeader {
+            version: PROTOCOL_VERSION,
+            lottery_heartbeat: [1; 32],
+            lottery_height: 0,
+            parent_anchor: [2; 32],
+            ticket_id: [3; 32],
+            slot: 0,
+            lottery_output: [4; 32],
+            transactions_root: merkle_root(&[]),
+            signature: Vec::new(),
+        };
+        let (block, _) = mine_child(
+            chain.tip(),
+            chain_params().genesis_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS,
+            [41; 32],
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        let mut compact = CompactBlock::from_block(&block);
+        compact.header.candidate_hash = Some(candidate.hash());
+        compact.sidecar_header = Some(candidate);
+        compact.transaction_short_ids = vec![7, 8];
+        assert!(compact.validate_shape().is_ok());
+
+        compact.transaction_short_ids = vec![7, 8, 7];
+        assert_eq!(
+            compact.validate_shape().unwrap_err().to_string(),
+            "compact block repeats a transaction short ID"
         );
     }
 }

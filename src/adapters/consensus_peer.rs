@@ -248,9 +248,19 @@ impl PeerSession {
         }
         let mut transactions = Vec::with_capacity(compact.transaction_short_ids.len());
         let mut missing = Vec::new();
+        let mut bytes = 0;
         for short_id in &compact.transaction_short_ids {
             match by_short_id.get(short_id) {
-                Some(Some(transaction)) => transactions.push((*transaction).clone()),
+                Some(Some(transaction)) => {
+                    // Checked before copying: the header does not commit to the short IDs, so they
+                    // can name more than any block holds.
+                    bytes += transaction.canonical_size();
+                    if bytes > MAX_LEDGER_SIDECAR_BYTES {
+                        self.pending_compact.remove(&block_hash);
+                        bail!("compact block transactions exceed the Ledger sidecar size");
+                    }
+                    transactions.push((*transaction).clone());
+                }
                 _ => missing.push(*short_id),
             }
         }
@@ -799,6 +809,47 @@ mod tests {
                 .relay_transactions
                 .contains_key(&transaction(capacity as u8).id())
         );
+    }
+
+    #[test]
+    fn a_compact_block_larger_than_a_sidecar_is_dropped_while_it_is_rebuilt() {
+        let mut node = mined_node([71; 32], 1);
+        let parent = node.chain().tip().clone();
+        let timestamp = parent.tip_timestamp + HEARTBEAT_TARGET_INTERVAL_SECS;
+        let (block, _) =
+            crate::consensus::mine_child(&parent, timestamp, [72; 32], Vec::new(), None).unwrap();
+        let hash = block.hash();
+        let mut session = PeerSession::default();
+        let mut compact = CompactBlock::from_block(&block);
+        for seed in 0..2 {
+            // Either one fits in a sidecar, but not both.
+            let transaction = Transaction {
+                version: PROTOCOL_VERSION,
+                inputs: Vec::new(),
+                outputs: vec![
+                    Output {
+                        owner: [seed; 32],
+                        value: 1,
+                    };
+                    7_000
+                ],
+            };
+            assert!(transaction.canonical_size() < MAX_LEDGER_SIDECAR_BYTES);
+            compact
+                .transaction_short_ids
+                .push(short_transaction_id(hash, transaction.id()));
+            session.cache_transaction(transaction);
+        }
+        session.pending_compact.insert(hash, compact);
+
+        let error = session
+            .try_complete_compact(&mut node, hash, timestamp)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "compact block transactions exceed the Ledger sidecar size"
+        );
+        assert!(session.pending_compact.is_empty());
     }
 
     #[test]
