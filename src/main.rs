@@ -35,9 +35,10 @@ use iuna::{
     app::{
         consensus_node::Node,
         mining_policy::{automatic_ticket_budget, recommended_ticket_budget},
-        wallet_commands::TicketParameters,
     },
-    consensus::{LEDGER_TARGET_INTERVAL_HEARTBEATS, Network, chain_params, select_network},
+    consensus::{
+        LEDGER_TARGET_INTERVAL_HEARTBEATS, Network, TicketTransaction, chain_params, select_network,
+    },
 };
 use tokio::{
     net::TcpListener,
@@ -689,6 +690,9 @@ async fn run_ledger_miner(
     last_ticket_height: Arc<AtomicU64>,
     relay: ConsensusRelay,
 ) {
+    // Height of the last automatic ticket or raise. A ticket from before a restart may be raised
+    // at once.
+    let mut submitted_at = None::<u64>;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (wallet, preference_path) = {
@@ -749,26 +753,20 @@ async fn run_ledger_miner(
                         .saturating_sub(1)
                         .saturating_add(LEDGER_TARGET_INTERVAL_HEARTBEATS);
             let pending_tickets = node.pending_tickets();
-            let already_pending = pending_tickets
+            // Only a ticket this wallet paid for counts: anyone can fund one for its mining key.
+            let already_pending = pending_tickets.iter().any(|ticket| {
+                ticket.mining_public_key == wallet.public_key() && wallet.funds_ticket(ticket)
+            });
+            // A ticket that missed a Heartbeat may have been outbid. One raise per height gives
+            // each fee a chance to be mined.
+            let missed = pending_tickets
                 .iter()
-                .any(|ticket| ticket.mining_public_key == wallet.public_key());
-            if !due || already_pending {
+                .find(|ticket| wallet.is_automatic_ticket(ticket))
+                .filter(|_| submitted_at.is_none_or(|submitted| height > submitted))
+                .map(TicketTransaction::id);
+            if missed.is_none() && (!due || already_pending) {
                 None
             } else {
-                let optimal_budget = match automatic_ticket_budget(
-                    node.chain().tip(),
-                    pending_tickets
-                        .iter()
-                        .map(|ticket| ticket.mining_public_key),
-                    Some(wallet.public_key()),
-                    LEDGER_TARGET_INTERVAL_HEARTBEATS,
-                ) {
-                    Ok(budget) => budget,
-                    Err(error) => {
-                        eprintln!("calculating continuous Ledger budget failed: {error:#}");
-                        continue;
-                    }
-                };
                 let minimum_budget = match recommended_ticket_budget(
                     node.chain().tip(),
                     LEDGER_TARGET_INTERVAL_HEARTBEATS,
@@ -779,35 +777,31 @@ async fn run_ledger_miner(
                         continue;
                     }
                 };
-                let maximum_budget = match wallet.maximum_consolidating_ticket_budget(
-                    node.chain().tip(),
-                    &node.reserved_inputs(),
-                    1,
-                ) {
-                    Ok(budget) => budget,
-                    Err(error) => {
-                        eprintln!("calculating available Ledger budget failed: {error:#}");
-                        continue;
-                    }
+                let submitted = if let Some(id) = missed {
+                    wallet.raise_ticket_fee(&mut node, &id, minimum_budget)
+                } else {
+                    automatic_ticket_budget(
+                        node.chain().tip(),
+                        pending_tickets
+                            .iter()
+                            .map(|ticket| ticket.mining_public_key),
+                        Some(wallet.public_key()),
+                        LEDGER_TARGET_INTERVAL_HEARTBEATS,
+                    )
+                    .context("calculating continuous Ledger budget")
+                    .and_then(|budget| {
+                        wallet.submit_automatic_ticket(
+                            &mut node,
+                            budget,
+                            minimum_budget,
+                            lottery_seed,
+                        )
+                    })
+                    .map(Some)
                 };
-                if maximum_budget < minimum_budget {
-                    eprintln!("continuous Ledger ticket skipped: insufficient available balance");
-                    continue;
-                }
-                let budget = optimal_budget.min(maximum_budget);
-                match wallet.submit_consolidating_ticket(
-                    &mut node,
-                    TicketParameters {
-                        budget,
-                        duration: LEDGER_TARGET_INTERVAL_HEARTBEATS,
-                        fee: 1,
-                        mining_public_key: wallet.public_key(),
-                        lottery_seed,
-                    },
-                ) {
-                    Ok(receipt) => node
-                        .pending_ticket(&receipt.id)
-                        .cloned()
+                match submitted {
+                    Ok(receipt) => receipt
+                        .and_then(|receipt| node.pending_ticket(&receipt.id).cloned())
                         .map(|ticket| (height, ticket)),
                     Err(error) => {
                         eprintln!("continuous Ledger ticket skipped: {error:#}");
@@ -819,6 +813,7 @@ async fn run_ledger_miner(
         let Some((height, ticket)) = submission else {
             continue;
         };
+        submitted_at = Some(height);
         last_ticket_height.store(height.saturating_add(1), Ordering::Relaxed);
         relay.tickets(vec![ticket]);
         if let Err(error) = consensus_local_state::save_mining_from(&preference_path, || {

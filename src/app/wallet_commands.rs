@@ -1,6 +1,7 @@
 //! Ed25519 wallet operations for IUNA, including both sides of an HTLC atomic swap.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::{
         RwLock,
@@ -14,15 +15,16 @@ use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 use crate::consensus::{
-    Address, Amount, Condition, ConsensusState, Hash, HtlcCondition, Input, KeyRef, OutPoint,
-    Output, PROTOCOL_VERSION, PublicKey, Sidecar, TRANSACTION_VERSION, TicketInput,
-    TicketTransaction, Transaction, UNITS_PER_IUNA, Witness, address_from_public_key, chain_params,
-    input_values, next_block_transaction_version, tagged_hash, validate_pending_ticket,
-    validate_pending_transaction,
+    Address, Amount, Condition, ConsensusState, Hash, HtlcCondition, Input, KeyRef,
+    LEDGER_TARGET_INTERVAL_HEARTBEATS, OutPoint, Output, PROTOCOL_VERSION, PublicKey, Sidecar,
+    TRANSACTION_VERSION, TicketInput, TicketTransaction, Transaction, UNITS_PER_IUNA, Witness,
+    address_from_public_key, chain_params, input_values, next_block_transaction_version,
+    tagged_hash, ticket_fee, validate_pending_ticket, validate_pending_transaction,
 };
 
 use super::consensus_node::{
-    ChainRepository, MAX_LEDGER_TRANSACTION_BYTES, MAX_TICKET_BYTES, Node, minimum_relay_fee,
+    ChainRepository, MAX_LEDGER_TRANSACTION_BYTES, MAX_TICKET_BYTES, Node,
+    TICKET_REPLACEMENT_FEE_FACTOR, minimum_relay_fee,
 };
 
 /// Keeps automatic consolidation tickets comfortably below the 16 KiB Heartbeat limit while
@@ -70,6 +72,78 @@ pub fn max_transaction_inputs(outputs: usize) -> usize {
 /// value, which needs none, selects the same inputs.
 pub fn max_transfer_inputs() -> usize {
     max_transaction_inputs(2)
+}
+
+/// Encoded size of a ticket with `inputs` signed inputs and change.
+fn ticket_size(inputs: usize) -> usize {
+    TICKET_FIXED_BYTES + inputs * SIGNED_INPUT_BYTES + OUTPUT_BYTES
+}
+
+/// A wallet output with the key that spends it.
+#[derive(Clone)]
+struct Coin {
+    point: OutPoint,
+    value: Amount,
+    key: SigningKey,
+}
+
+/// The inputs, budget and fee of an automatic ticket that has to outbid others.
+struct TicketPlan {
+    coins: Vec<Coin>,
+    total: Amount,
+    budget: Amount,
+    fee: Amount,
+}
+
+/// Plans a ticket for a Heartbeat without room for everyone: the highest budget up to `budget`,
+/// then the lowest fee. More inputs fund more but make the ticket larger and its fee, given by
+/// `fee_for` its size, higher. `coins` are sorted largest first; `required` is always spent. The
+/// largest coin stays free when the others do as well without it. `None` when no selection pays
+/// its fee from at most the budget and leaves `minimum_budget`.
+fn plan_contested_ticket(
+    mut coins: Vec<Coin>,
+    required: Option<Coin>,
+    budget: Amount,
+    minimum_budget: Amount,
+    fee_for: impl Fn(usize) -> Amount,
+) -> Option<TicketPlan> {
+    let best = |coins: &[&Coin]| {
+        let mut total: Amount = 0;
+        let mut best = None::<(Amount, Reverse<Amount>, usize, Amount)>;
+        for (index, coin) in coins.iter().take(AUTOMATIC_TICKET_MAX_INPUTS).enumerate() {
+            total = total.saturating_add(coin.value);
+            let fee = fee_for(ticket_size(index + 1));
+            let affordable = budget.min(total.saturating_sub(fee));
+            if affordable < minimum_budget || fee > affordable {
+                continue;
+            }
+            if best.is_none_or(|(budget, best_fee, ..)| {
+                (affordable, Reverse(fee)) > (budget, best_fee)
+            }) {
+                best = Some((affordable, Reverse(fee), index + 1, total));
+            }
+        }
+        best
+    };
+    let selection = |skip: usize| {
+        required
+            .iter()
+            .chain(coins.iter().skip(skip))
+            .collect::<Vec<_>>()
+    };
+    let any = best(&selection(0))?;
+    let (skip, (budget, Reverse(fee), inputs, total)) = match best(&selection(1)) {
+        Some(others) if (others.0, others.1) >= (any.0, any.1) => (1, others),
+        _ => (0, any),
+    };
+    coins.drain(..skip.min(coins.len()));
+    let coins = required.into_iter().chain(coins).take(inputs).collect();
+    Some(TicketPlan {
+        coins,
+        total,
+        budget,
+        fee,
+    })
 }
 
 /// Most inputs one ticket with change can spend and still fit in a Heartbeat.
@@ -596,6 +670,11 @@ impl Wallet {
                 None
             },
         };
+        self.sign_ticket(state, &mut ticket)?;
+        Ok(ticket)
+    }
+
+    fn sign_ticket(&self, state: &ConsensusState, ticket: &mut TicketTransaction) -> Result<()> {
         let values = input_values(
             &state.utxos,
             ticket.inputs.iter().map(|input| &input.previous_output),
@@ -609,8 +688,8 @@ impl Wallet {
             ticket.inputs[index].signature =
                 self.sign_with_key(&key, &digests.digest(index)?).to_vec();
         }
-        validate_pending_ticket(state, &ticket)?;
-        Ok(ticket)
+        validate_pending_ticket(state, ticket)?;
+        Ok(())
     }
 
     pub fn submit_ticket<R: ChainRepository>(
@@ -628,22 +707,170 @@ impl Wallet {
         })
     }
 
-    pub fn submit_consolidating_ticket<R: ChainRepository>(
+    /// Whether this wallet paid for `ticket`. Its mining key says nothing about that: anyone can
+    /// fund a ticket for someone else's key.
+    pub fn funds_ticket(&self, ticket: &TicketTransaction) -> bool {
+        let keys = self.keyring();
+        ticket
+            .inputs
+            .iter()
+            .any(|input| keys.contains_key(&address_from_public_key(&input.public_key)))
+    }
+
+    /// Whether `ticket` comes from this wallet's continuous Ledger mining, also when that was
+    /// before a restart. Only its tickets return change to the stable mining address. One that
+    /// spends the whole balance has no change, and then counts too.
+    pub fn is_automatic_ticket(&self, ticket: &TicketTransaction) -> bool {
+        ticket.mining_public_key == self.public_key()
+            && ticket.duration == LEDGER_TARGET_INTERVAL_HEARTBEATS
+            && ticket
+                .change
+                .as_ref()
+                .is_none_or(|change| change.owner == self.address())
+            && self.funds_ticket(ticket)
+    }
+
+    /// Submits the ticket of continuous Ledger mining: `budget`, or what the wallet can afford
+    /// down to `minimum_budget`. It pays the minimum fee while there is room, and otherwise what
+    /// gets it into the next Heartbeat. When that would take more than the budget, it waits with
+    /// the minimum fee instead.
+    pub fn submit_automatic_ticket<R: ChainRepository>(
         &self,
         node: &mut Node<R>,
-        parameters: TicketParameters,
+        budget: Amount,
+        minimum_budget: Amount,
+        lottery_seed: Hash,
     ) -> Result<SubmissionReceipt> {
-        self.sync_change_cursor(node);
-        self.release_change_on_error(|| {
-            let ticket = self.build_consolidating_ticket(
-                node.chain().tip(),
-                &node.reserved_inputs(),
-                parameters,
-            )?;
-            let id = ticket.id();
-            let fee = node.submit_ticket(ticket)?;
-            Ok(SubmissionReceipt { id, fee })
-        })
+        let reserved = node.reserved_inputs();
+        let state = node.chain().tip();
+        let maximum = self.maximum_consolidating_ticket_budget(state, &reserved, 1)?;
+        if maximum < minimum_budget {
+            bail!("insufficient available balance");
+        }
+        let mut parameters = TicketParameters {
+            budget: budget.min(maximum),
+            duration: LEDGER_TARGET_INTERVAL_HEARTBEATS,
+            fee: 1,
+            mining_public_key: self.public_key(),
+            lottery_seed,
+        };
+        let mut ticket = self.build_consolidating_ticket(state, &reserved, parameters.clone())?;
+        let space = node.ticket_space(None);
+        if space.fee_for(ticket.canonical_size()) > 1 {
+            // Every input costs space, so consolidating waits for a quieter time.
+            let coins = self.spendable_coins(state, &reserved);
+            if let Some(plan) = plan_contested_ticket(coins, None, budget, minimum_budget, |size| {
+                space.fee_for(size)
+            }) {
+                parameters.budget = plan.budget;
+                parameters.fee = plan.fee;
+                ticket = self.build_planned_ticket(state, parameters, plan)?;
+            }
+        }
+        let id = ticket.id();
+        let fee = node.submit_ticket(ticket)?;
+        Ok(SubmissionReceipt { id, fee })
+    }
+
+    /// Replaces this wallet's pending ticket `id` by one with a higher fee when others now keep it
+    /// out of the next Heartbeat. The new ticket shares one input with the old one, so only one of
+    /// them can be mined, and otherwise spends what suits it best. Returns `None` when the ticket
+    /// still fits, or when a sufficient fee would exceed the budget.
+    pub fn raise_ticket_fee<R: ChainRepository>(
+        &self,
+        node: &mut Node<R>,
+        id: &Hash,
+        minimum_budget: Amount,
+    ) -> Result<Option<SubmissionReceipt>> {
+        let Some(old) = node.pending_ticket(id) else {
+            return Ok(None);
+        };
+        let state = node.chain().tip();
+        let old_fee =
+            ticket_fee(&state.utxos, old).ok_or_else(|| anyhow::anyhow!("missing ticket input"))?;
+        let space = node.ticket_space(Some(id));
+        if space.fee_for(old.canonical_size()) <= old_fee {
+            return Ok(None);
+        }
+        let mut reserved = node.reserved_inputs();
+        for input in &old.inputs {
+            reserved.remove(&input.previous_output);
+        }
+        let mut coins = self.spendable_coins(state, &reserved);
+        let shared = coins
+            .iter()
+            .position(|coin| {
+                old.inputs
+                    .iter()
+                    .any(|input| input.previous_output == coin.point)
+            })
+            .map(|index| coins.remove(index))
+            .ok_or_else(|| anyhow::anyhow!("this wallet does not fund the ticket"))?;
+        let minimum_fee = old_fee.saturating_mul(TICKET_REPLACEMENT_FEE_FACTOR);
+        let Some(plan) =
+            plan_contested_ticket(coins, Some(shared), old.budget, minimum_budget, |size| {
+                space.fee_for(size).max(minimum_fee)
+            })
+        else {
+            return Ok(None);
+        };
+        let parameters = TicketParameters {
+            budget: plan.budget,
+            duration: old.duration,
+            fee: plan.fee,
+            mining_public_key: old.mining_public_key,
+            lottery_seed: old.lottery_seed,
+        };
+        let ticket = self.build_planned_ticket(state, parameters, plan)?;
+        let id = ticket.id();
+        let fee = node.submit_ticket(ticket)?;
+        Ok(Some(SubmissionReceipt { id, fee }))
+    }
+
+    fn build_planned_ticket(
+        &self,
+        state: &ConsensusState,
+        parameters: TicketParameters,
+        plan: TicketPlan,
+    ) -> Result<TicketTransaction> {
+        let required = plan.budget + plan.fee;
+        let points = plan
+            .coins
+            .into_iter()
+            .map(|coin| (coin.point, coin.key))
+            .collect();
+        self.build_ticket_from_inputs(
+            state,
+            parameters,
+            required,
+            points,
+            plan.total,
+            Some(self.address()),
+        )
+    }
+
+    /// This wallet's confirmed outputs outside `reserved`, largest first.
+    fn spendable_coins(&self, state: &ConsensusState, reserved: &BTreeSet<OutPoint>) -> Vec<Coin> {
+        let keys = self.keyring();
+        let mut coins = state
+            .utxos
+            .iter()
+            .filter(|(point, _)| !reserved.contains(*point))
+            .filter_map(|(point, output)| {
+                keys.get(&output.owner).map(|key| Coin {
+                    point: point.clone(),
+                    value: output.value,
+                    key: key.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        coins.sort_by(|left, right| {
+            right
+                .value
+                .cmp(&left.value)
+                .then_with(|| left.point.cmp(&right.point))
+        });
+        coins
     }
 
     /// Largest ticket budget the automatic selector can fund with its bounded input set.
@@ -953,8 +1180,8 @@ mod tests {
 
     use super::*;
     use crate::consensus::{
-        Chain, GENESIS_MINER, INITIAL_LEDGER_SUBSIDY, TRANSACTION_VERSION, WINNER_WINDOW,
-        chain_params, minimum_ticket_budget, pinned_genesis,
+        Chain, GENESIS_MINER, HEARTBEAT_TARGET_INTERVAL_SECS, INITIAL_LEDGER_SUBSIDY,
+        TRANSACTION_VERSION, WINNER_WINDOW, chain_params, minimum_ticket_budget, pinned_genesis,
     };
 
     #[derive(Clone, Default)]
@@ -1211,10 +1438,7 @@ mod tests {
             )
             .unwrap();
         assert!(ticket.change.is_some());
-        assert_eq!(
-            ticket.canonical_size(),
-            TICKET_FIXED_BYTES + 2 * SIGNED_INPUT_BYTES + OUTPUT_BYTES
-        );
+        assert_eq!(ticket.canonical_size(), ticket_size(2));
     }
 
     #[test]
@@ -1225,7 +1449,6 @@ mod tests {
             assert!(transaction_size(inputs + 1, outputs) > MAX_LEDGER_TRANSACTION_BYTES);
         }
         let inputs = max_ticket_inputs();
-        let ticket_size = |inputs| TICKET_FIXED_BYTES + inputs * SIGNED_INPUT_BYTES + OUTPUT_BYTES;
         assert!(ticket_size(inputs) <= MAX_TICKET_BYTES);
         assert!(ticket_size(inputs + 1) > MAX_TICKET_BYTES);
         assert!(AUTOMATIC_TICKET_MAX_INPUTS <= inputs);
@@ -1592,5 +1815,389 @@ mod tests {
             },
         );
         assert_eq!(change_owner(&holding), wallet.change_address(1));
+    }
+
+    /// A node whose genesis wallet holds one output per mined block next to its main one. Each of
+    /// them funds a small ticket on its own. Returns the tip timestamp too.
+    fn node_with_small_outputs() -> (Wallet, Node<MemoryRepository>, u64) {
+        static CHAIN: std::sync::OnceLock<Chain> = std::sync::OnceLock::new();
+        let wallet = Wallet::from_seed(GENESIS_SEED);
+        let chain = CHAIN.get_or_init(|| {
+            let mut node = Node::open(MemoryRepository::default()).unwrap();
+            let duration = 200;
+            let minimum = minimum_ticket_budget(duration, INITIAL_LEDGER_SUBSIDY).unwrap();
+            wallet
+                .submit_ticket(
+                    &mut node,
+                    TicketParameters {
+                        budget: 2 * minimum,
+                        duration,
+                        fee: 1,
+                        mining_public_key: [9; 32],
+                        lottery_seed: [10; 32],
+                    },
+                )
+                .unwrap();
+            for height in 1..=160 {
+                node.mine_next(
+                    chain_params().genesis_timestamp + height * HEARTBEAT_TARGET_INTERVAL_SECS,
+                    GENESIS_MINER,
+                )
+                .unwrap();
+            }
+            node.chain().clone()
+        });
+        let repository = MemoryRepository(Arc::new(Mutex::new(Some(chain.clone()))));
+        let node = Node::open(repository).unwrap();
+        let timestamp = node.chain().tip().tip_timestamp;
+        (wallet, node, timestamp)
+    }
+
+    /// A ticket with so many inputs that no other ticket fits next to it in a Heartbeat.
+    fn block_filling_ticket(
+        wallet: &Wallet,
+        node: &Node<MemoryRepository>,
+        fee: Amount,
+    ) -> TicketTransaction {
+        let state = node.chain().tip();
+        let mut outputs = state
+            .utxos
+            .iter()
+            .filter(|(point, output)| {
+                !node.is_input_reserved(point) && output.owner == wallet.address()
+            })
+            .collect::<Vec<_>>();
+        outputs.sort_by_key(|(_, output)| output.value);
+        let largest = outputs.pop().unwrap();
+        outputs.truncate(max_ticket_inputs());
+        assert_eq!(outputs.len(), max_ticket_inputs());
+        let budget = minimum_test_ticket_budget();
+        let sum = |outputs: &[(&OutPoint, &Output)]| {
+            outputs.iter().map(|(_, output)| output.value).sum::<u64>()
+        };
+        if sum(&outputs) <= budget + fee {
+            outputs[0] = largest;
+        }
+        let total = sum(&outputs);
+        let mut ticket = TicketTransaction {
+            version: PROTOCOL_VERSION,
+            inputs: outputs
+                .into_iter()
+                .map(|(point, _)| TicketInput {
+                    previous_output: point.clone(),
+                    public_key: wallet.public_key(),
+                    signature: Vec::new(),
+                })
+                .collect(),
+            budget,
+            duration: 1,
+            mining_public_key: [11; 32],
+            lottery_seed: [12; 32],
+            change: Some(Output {
+                owner: wallet.address(),
+                value: total - budget - fee,
+            }),
+        };
+        wallet.sign_ticket(state, &mut ticket).unwrap();
+        ticket
+    }
+
+    fn submit_automatic(wallet: &Wallet, node: &mut Node<MemoryRepository>) -> SubmissionReceipt {
+        let budget = automatic_test_ticket_budget();
+        wallet
+            .submit_automatic_ticket(node, budget, budget, [13; 32])
+            .unwrap()
+    }
+
+    fn mined_ticket_ids(node: &mut Node<MemoryRepository>, timestamp: u64) -> Vec<Hash> {
+        node.mine_next(timestamp + HEARTBEAT_TARGET_INTERVAL_SECS, GENESIS_MINER)
+            .unwrap()
+            .tickets
+            .iter()
+            .map(TicketTransaction::id)
+            .collect()
+    }
+
+    #[test]
+    fn a_block_filling_ticket_does_not_displace_small_ones_by_absolute_fee() {
+        let (wallet, mut node, timestamp) = node_with_small_outputs();
+        let large = block_filling_ticket(&wallet, &node, 2);
+        node.submit_ticket(large).unwrap();
+        let small = wallet
+            .submit_ticket(
+                &mut node,
+                TicketParameters {
+                    budget: minimum_test_ticket_budget(),
+                    duration: 1,
+                    fee: 1,
+                    mining_public_key: wallet.public_key(),
+                    lottery_seed: [14; 32],
+                },
+            )
+            .unwrap();
+
+        assert_eq!(mined_ticket_ids(&mut node, timestamp), [small.id]);
+    }
+
+    #[test]
+    fn an_automatic_ticket_pays_only_what_the_next_heartbeat_takes() {
+        let (wallet, mut node, timestamp) = node_with_small_outputs();
+        assert_eq!(node.ticket_space(None).fee_for(MAX_TICKET_BYTES), 1);
+
+        node.submit_ticket(block_filling_ticket(&wallet, &node, 100_000))
+            .unwrap();
+        let receipt = submit_automatic(&wallet, &mut node);
+        let size = node.pending_ticket(&receipt.id).unwrap().canonical_size();
+        assert_eq!(size, ticket_size(1));
+        assert!(receipt.fee > 1);
+        assert!(receipt.fee <= 100_000 * size as u64 / 15_000);
+        assert_eq!(
+            node.pending_ticket(&receipt.id).unwrap().budget,
+            automatic_test_ticket_budget()
+        );
+        assert_eq!(mined_ticket_ids(&mut node, timestamp), [receipt.id]);
+    }
+
+    #[test]
+    fn an_outbid_automatic_ticket_raises_its_fee_and_is_mined() {
+        let (wallet, mut node, timestamp) = node_with_small_outputs();
+        let minimum = automatic_test_ticket_budget();
+        let first = submit_automatic(&wallet, &mut node);
+        let first_size = node.pending_ticket(&first.id).unwrap().canonical_size();
+        // Nothing outbids it yet.
+        assert_eq!(
+            wallet
+                .raise_ticket_fee(&mut node, &first.id, minimum)
+                .unwrap(),
+            None
+        );
+
+        node.submit_ticket(block_filling_ticket(&wallet, &node, 100_000))
+            .unwrap();
+        let raised = wallet
+            .raise_ticket_fee(&mut node, &first.id, minimum)
+            .unwrap()
+            .unwrap();
+        assert!(raised.fee >= 2 * first.fee);
+        assert!(node.pending_ticket(&raised.id).unwrap().canonical_size() < first_size);
+        assert!(!node.has_pending_ticket(&first.id));
+        assert_eq!(node.pending_ticket(&raised.id).unwrap().budget, minimum);
+        assert_eq!(node.pending_ticket_count(), 2);
+        assert_eq!(
+            wallet
+                .raise_ticket_fee(&mut node, &raised.id, minimum)
+                .unwrap(),
+            None
+        );
+        assert_eq!(mined_ticket_ids(&mut node, timestamp), [raised.id]);
+    }
+
+    #[test]
+    fn a_ticket_stays_as_it_is_when_a_raise_costs_too_much() {
+        let (wallet, mut node, _) = node_with_small_outputs();
+        let minimum = automatic_test_ticket_budget();
+        let first = submit_automatic(&wallet, &mut node);
+        node.submit_ticket(block_filling_ticket(&wallet, &node, 11 * minimum))
+            .unwrap();
+        assert!(node.ticket_space(Some(&first.id)).fee_for(ticket_size(10)) > minimum);
+
+        reserve_main_output(&wallet, &mut node);
+        assert_eq!(
+            wallet
+                .raise_ticket_fee(&mut node, &first.id, minimum)
+                .unwrap(),
+            None
+        );
+        assert!(node.has_pending_ticket(&first.id));
+    }
+
+    #[test]
+    fn a_pending_ticket_is_only_replaced_by_its_owner_for_twice_the_fee() {
+        let wallet = Wallet::from_seed(GENESIS_SEED);
+        let mut node = Node::open(MemoryRepository::default()).unwrap();
+        let ticket = |node: &Node<MemoryRepository>, fee| {
+            wallet
+                .build_ticket(
+                    node.chain().tip(),
+                    &BTreeSet::new(),
+                    TicketParameters {
+                        budget: minimum_test_ticket_budget(),
+                        duration: 1,
+                        fee,
+                        mining_public_key: wallet.public_key(),
+                        lottery_seed: [15; 32],
+                    },
+                )
+                .unwrap()
+        };
+        let first = ticket(&node, 10);
+        node.submit_ticket(first.clone()).unwrap();
+        let reserved = node.reserved_inputs();
+        assert!(node.submit_ticket(ticket(&node, 19)).is_err());
+
+        let mut unsigned = ticket(&node, 20);
+        unsigned.inputs[0].signature[0] ^= 1;
+        assert!(node.submit_ticket(unsigned).is_err());
+        assert!(node.has_pending_ticket(&first.id()));
+
+        let second = ticket(&node, 20);
+        assert_eq!(node.submit_ticket(second.clone()).unwrap(), 20);
+        assert_eq!(node.pending_ticket_count(), 1);
+        assert!(node.has_pending_ticket(&second.id()));
+        assert_eq!(node.reserved_inputs(), reserved);
+
+        // A Ledger transaction's inputs stay out of reach, whatever the ticket pays.
+        let mut node = Node::open(MemoryRepository::default()).unwrap();
+        wallet
+            .submit_transaction(&mut node, [16; 32], 1_000, 1)
+            .unwrap();
+        assert!(node.submit_ticket(ticket(&node, 1_000)).is_err());
+        assert_eq!(node.pending_ticket_count(), 0);
+    }
+
+    #[test]
+    fn a_ticket_someone_else_funds_for_this_mining_key_is_not_ours() {
+        let payer = Wallet::from_seed(GENESIS_SEED);
+        let miner = Wallet::from_seed([17; 32]);
+        let state = state_with_outputs(&payer, &[UNITS_PER_IUNA]);
+        let ticket = payer
+            .build_ticket(
+                &state,
+                &BTreeSet::new(),
+                TicketParameters {
+                    budget: minimum_test_ticket_budget(),
+                    duration: 1,
+                    fee: 1,
+                    mining_public_key: miner.public_key(),
+                    lottery_seed: [18; 32],
+                },
+            )
+            .unwrap();
+
+        assert!(!miner.funds_ticket(&ticket));
+        assert!(payer.funds_ticket(&ticket));
+    }
+
+    /// Plans with coins of these values; every ticket byte costs `rate` units.
+    fn plan(
+        values: &[Amount],
+        required: Option<Amount>,
+        budget: Amount,
+        minimum_budget: Amount,
+        rate: Amount,
+    ) -> Option<(Vec<Amount>, Amount, Amount)> {
+        let coin = |value: Amount| Coin {
+            point: OutPoint {
+                transaction_id: [1; 32],
+                output_index: 0,
+            },
+            value,
+            key: SigningKey::from_bytes(&GENESIS_SEED),
+        };
+        plan_contested_ticket(
+            values.iter().copied().map(coin).collect(),
+            required.map(coin),
+            budget,
+            minimum_budget,
+            |size| rate * size as Amount,
+        )
+        .map(|plan| {
+            assert!(plan.fee <= plan.budget);
+            assert!(plan.budget + plan.fee <= plan.total);
+            assert_eq!(plan.fee, rate * ticket_size(plan.coins.len()) as Amount);
+            let values = plan.coins.iter().map(|coin| coin.value).collect();
+            (values, plan.budget, plan.fee)
+        })
+    }
+
+    #[test]
+    fn a_contested_ticket_gets_the_highest_budget_its_coins_can_pay() {
+        let one = ticket_size(1) as Amount;
+        // One of two sufficient coins: the largest stays free.
+        assert_eq!(
+            plan(&[100_000, 9_000], None, 5_000, 1_000, 1),
+            Some((vec![9_000], 5_000, one))
+        );
+        // The smaller coin would cut the budget, so the largest is spent.
+        assert_eq!(
+            plan(&[100_000, 4_000], None, 5_000, 1_000, 1),
+            Some((vec![100_000], 5_000, one))
+        );
+        // Dust costs more space than it is worth, even though the budget then falls short.
+        let mut dusty = vec![5_000];
+        dusty.extend([1; 31]);
+        assert_eq!(
+            plan(&dusty, None, 5_000, 1_000, 1),
+            Some((vec![5_000], 5_000 - one, one))
+        );
+        // Inputs that pay for their own space are added.
+        let (coins, budget, _) = plan(&[2_000, 2_000, 2_000], None, 5_000, 1_000, 1).unwrap();
+        assert_eq!((coins.len(), budget), (3, 5_000));
+    }
+
+    #[test]
+    fn a_contested_ticket_never_pays_more_fee_than_budget() {
+        let one = ticket_size(1) as Amount;
+        assert!(plan(&[one * 100], None, one * 10, 1, 10).is_some());
+        assert!(plan(&[one * 100], None, one * 10, 1, 11).is_none());
+        // The balance covers fee and minimum, but only with a fee above the budget.
+        assert!(plan(&[one * 15], None, one * 10, 1, 8).is_none());
+        assert!(plan(&[], None, 1, 1, 1).is_none());
+    }
+
+    #[test]
+    fn a_raised_ticket_can_draw_on_coins_the_old_one_left_out() {
+        let two = ticket_size(2) as Amount;
+        assert_eq!(
+            plan(&[100_000], Some(1_001), 1_000, 1_000, 1),
+            Some((vec![1_001, 100_000], 1_000, two))
+        );
+        assert!(plan(&[], Some(1_001), 1_000, 1_000, 1).is_none());
+    }
+
+    #[test]
+    fn automatic_tickets_are_recognised_without_remembering_them() {
+        let (wallet, mut node, _) = node_with_small_outputs();
+        let manual = wallet
+            .submit_ticket(
+                &mut node,
+                TicketParameters {
+                    budget: automatic_test_ticket_budget(),
+                    duration: 10,
+                    fee: 1,
+                    mining_public_key: wallet.public_key(),
+                    lottery_seed: [14; 32],
+                },
+            )
+            .unwrap();
+        let automatic = submit_automatic(&wallet, &mut node);
+
+        assert!(!wallet.is_automatic_ticket(node.pending_ticket(&manual.id).unwrap()));
+        assert!(wallet.is_automatic_ticket(node.pending_ticket(&automatic.id).unwrap()));
+        let mut whole_balance = node.pending_ticket(&automatic.id).unwrap().clone();
+        whole_balance.change = None;
+        assert!(wallet.is_automatic_ticket(&whole_balance));
+        assert!(
+            !Wallet::from_seed([17; 32])
+                .is_automatic_ticket(node.pending_ticket(&automatic.id).unwrap())
+        );
+    }
+
+    /// Leaves the wallet only small outputs, which cannot pay for contested space.
+    fn reserve_main_output(wallet: &Wallet, node: &mut Node<MemoryRepository>) {
+        wallet
+            .submit_transaction(node, [19; 32], UNITS_PER_IUNA / 10, 1)
+            .unwrap();
+    }
+
+    #[test]
+    fn an_automatic_ticket_waits_at_the_minimum_fee_when_space_costs_too_much() {
+        let (wallet, mut node, _) = node_with_small_outputs();
+        let fee = 11 * automatic_test_ticket_budget();
+        node.submit_ticket(block_filling_ticket(&wallet, &node, fee))
+            .unwrap();
+        reserve_main_output(&wallet, &mut node);
+
+        assert_eq!(submit_automatic(&wallet, &mut node).fee, 1);
     }
 }

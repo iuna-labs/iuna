@@ -1,6 +1,7 @@
 //! Application ports for the IUNA consensus domain.
 
 use std::{
+    cmp::{Ordering as RateOrdering, Reverse},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc, Mutex,
@@ -15,7 +16,7 @@ use crate::consensus::{
     InclusionWinners, MAX_HEARTBEAT_BLOCK_BYTES, MAX_LEDGER_SIDECAR_BYTES, OutPoint, Output,
     PROTOCOL_VERSION, PublicKey, RewardShare, Sidecar, TicketTransaction, Transaction, Winner,
     Witness, address_from_public_key, child_template_with_payouts, inclusion_winners, merkle_root,
-    mine_child, mine_child_until, mine_child_until_counted, mine_child_with_workers,
+    mine_child, mine_child_until, mine_child_until_counted, mine_child_with_workers, ticket_fee,
     tracked_ticket_capacity, validate_pending_candidate_with, validate_pending_ticket,
     validate_pending_tickets, validate_pending_transaction, validate_pending_transactions_at,
 };
@@ -57,6 +58,9 @@ const MAX_PENDING_LEDGER_BYTES: usize = 64 * MAX_LEDGER_SIDECAR_BYTES;
 pub const MIN_RELAY_FEE_PER_KB: u64 = 1;
 const MAX_PENDING_TICKETS: usize = 4_096;
 const MAX_PENDING_CANDIDATES: usize = 256;
+/// How many times the fee of the pending tickets it replaces a ticket must pay. Doubling bounds how
+/// often one input can make every node check and relay another ticket.
+pub const TICKET_REPLACEMENT_FEE_FACTOR: u64 = 2;
 // Header encoding is currently below 256 bytes. Reserving twice that amount keeps mempool policy
 // independent of future non-consensus header fields while `mine_child` remains the exact check.
 const HEARTBEAT_TEMPLATE_OVERHEAD_BYTES: usize = 512;
@@ -66,10 +70,11 @@ const LEDGER_TEMPLATE_OVERHEAD_BYTES: usize = 512;
 /// transaction count and its own length prefix. A larger one would wait in the mempool forever.
 pub const MAX_LEDGER_TRANSACTION_BYTES: usize =
     MAX_LEDGER_SIDECAR_BYTES - LEDGER_TEMPLATE_OVERHEAD_BYTES - 2 * std::mem::size_of::<u32>();
+/// Bytes a Heartbeat template has for its encoded tickets, their count included.
+const TICKET_TEMPLATE_BYTES: usize = MAX_HEARTBEAT_BLOCK_BYTES - HEARTBEAT_TEMPLATE_OVERHEAD_BYTES;
 /// Largest ticket a Heartbeat template can still hold next to the ticket count and its own
 /// length prefix.
-pub const MAX_TICKET_BYTES: usize =
-    MAX_HEARTBEAT_BLOCK_BYTES - HEARTBEAT_TEMPLATE_OVERHEAD_BYTES - 2 * std::mem::size_of::<u32>();
+pub const MAX_TICKET_BYTES: usize = TICKET_TEMPLATE_BYTES - 2 * std::mem::size_of::<u32>();
 
 /// Persistence port. The application owns commit/rollback ordering; SQLite remains an adapter.
 pub trait ChainRepository {
@@ -105,6 +110,8 @@ pub struct Node<R> {
     pending_transaction_bytes: usize,
     pending_candidates: BTreeMap<(Hash, u64, Hash), Sidecar>,
     reserved_inputs: BTreeSet<OutPoint>,
+    /// The pending ticket that reserves each of its inputs.
+    ticket_inputs: BTreeMap<OutPoint, Hash>,
     owner_index: OwnerIndex,
     used_address_index: UsedAddressIndex,
     balance_ranking: BalanceRanking,
@@ -337,6 +344,7 @@ impl<R: ChainRepository> Node<R> {
             pending_transaction_bytes: 0,
             pending_candidates: BTreeMap::new(),
             reserved_inputs: BTreeSet::new(),
+            ticket_inputs: BTreeMap::new(),
             owner_index: OwnerIndex::default(),
             used_address_index: UsedAddressIndex::default(),
             balance_ranking: BalanceRanking::default(),
@@ -746,24 +754,34 @@ impl<R: ChainRepository> Node<R> {
             .iter()
             .map(|input| input.previous_output.clone())
             .collect::<Vec<_>>();
-        if ticket.canonical_size() > MAX_TICKET_BYTES {
+        let size = ticket.canonical_size();
+        if size > MAX_TICKET_BYTES {
             bail!("mining ticket is larger than a Heartbeat block");
         }
-        self.ensure_inputs_available(&inputs)?;
+        let replaced = self.replaced_tickets(&inputs)?;
+        if !replaced.is_empty() {
+            // Before the signatures are checked, so a refused replacement stays cheap.
+            let fee = ticket_fee(&self.chain.tip().utxos, &ticket).unwrap_or(0);
+            self.ensure_replacement_pays(&replaced, (fee, size))?;
+        }
         let fee = validate_pending_ticket(self.chain.tip(), &ticket)
             .context("validating pending mining ticket")?;
-        let evictions = evictions_for(
-            self.pending_tickets.keys(),
-            &self.pending_fees,
-            (fee, ticket.canonical_size()),
-            Budget {
-                count: self.pending_tickets.len(),
-                max_count: MAX_PENDING_TICKETS,
-                bytes: 0,
-                max_bytes: usize::MAX,
-            },
-        )
-        .context("ticket mempool is full of tickets paying at least as much per byte")?;
+        let evictions = if replaced.is_empty() {
+            evictions_for(
+                self.pending_tickets.keys(),
+                &self.pending_fees,
+                (fee, size),
+                Budget {
+                    count: self.pending_tickets.len(),
+                    max_count: MAX_PENDING_TICKETS,
+                    bytes: 0,
+                    max_bytes: usize::MAX,
+                },
+            )
+            .context("ticket mempool is full of tickets paying at least as much per byte")?
+        } else {
+            replaced
+        };
         for cheapest in evictions {
             let evicted = self
                 .pending_tickets
@@ -774,8 +792,10 @@ impl<R: ChainRepository> Node<R> {
                 evicted.inputs.iter().map(|input| &input.previous_output),
             );
         }
+        self.ticket_inputs
+            .extend(inputs.iter().map(|input| (input.clone(), id)));
         self.reserved_inputs.extend(inputs);
-        self.pending_fees.insert(id, (fee, ticket.canonical_size()));
+        self.pending_fees.insert(id, (fee, size));
         self.pending_tickets.insert(id, ticket);
         self.mempool_generation += 1;
         Ok(fee)
@@ -1005,7 +1025,11 @@ impl<R: ChainRepository> Node<R> {
                     .map(|fee| (fee, *id, ticket))
             })
             .collect::<Vec<_>>();
-        candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+        // Per byte, because bytes are what runs out: by absolute fee, one ticket that fills the
+        // Heartbeat would displace every smaller one by paying a single unit more.
+        candidates.sort_by_cached_key(|(fee, id, ticket)| {
+            (Reverse(FeeRate(*fee, ticket.canonical_size())), *id)
+        });
 
         // Excess tickets stay pending: a template over the tracked cap could never be mined.
         select_template(
@@ -1013,7 +1037,7 @@ impl<R: ChainRepository> Node<R> {
             Template {
                 capacity: tracked_ticket_capacity(self.chain.tip()).unwrap_or(0),
                 used_bytes: std::mem::size_of::<u32>(),
-                byte_limit: MAX_HEARTBEAT_BLOCK_BYTES - HEARTBEAT_TEMPLATE_OVERHEAD_BYTES,
+                byte_limit: TICKET_TEMPLATE_BYTES,
             },
             |ticket| {
                 ticket
@@ -1026,6 +1050,63 @@ impl<R: ChainRepository> Node<R> {
             TicketTransaction::id,
             |candidate| validate_pending_tickets(self.chain.tip(), candidate).is_ok(),
         )
+    }
+
+    /// What the next Heartbeat template has left for a ticket, given the pending tickets other
+    /// than `own`. It uses the fees found when they were accepted, so it checks no signatures.
+    pub fn ticket_space(&self, own: Option<&Hash>) -> TicketSpace {
+        let mut pending = self
+            .pending_tickets
+            .keys()
+            .filter(|id| Some(*id) != own)
+            .filter_map(|id| self.pending_fees.get(id))
+            .map(|(fee, size)| FeeRate(*fee, *size))
+            .collect::<Vec<_>>();
+        pending.sort_unstable_by(|left, right| right.cmp(left));
+        TicketSpace {
+            pending,
+            capacity: tracked_ticket_capacity(self.chain.tip()).unwrap_or(0),
+        }
+    }
+
+    /// The pending tickets a new ticket spending `inputs` would replace. Any other reserved input
+    /// belongs to a Ledger transaction, which a ticket never replaces.
+    fn replaced_tickets(&self, inputs: &[OutPoint]) -> Result<Vec<Hash>> {
+        let mut unique = BTreeSet::new();
+        let mut replaced = BTreeSet::new();
+        for input in inputs {
+            if !unique.insert(input) {
+                bail!("object spends the same input more than once");
+            }
+            if let Some(id) = self.ticket_inputs.get(input) {
+                replaced.insert(*id);
+            } else if self.reserved_inputs.contains(input) {
+                bail!("input is already reserved by the mempool");
+            }
+        }
+        Ok(replaced.into_iter().collect())
+    }
+
+    fn ensure_replacement_pays(&self, replaced: &[Hash], cost: (u64, usize)) -> Result<()> {
+        let costs = replaced
+            .iter()
+            .filter_map(|id| self.pending_fees.get(id).copied())
+            .collect::<Vec<_>>();
+        let minimum = costs
+            .iter()
+            .fold(0u64, |total, (fee, _)| total.saturating_add(*fee))
+            .saturating_mul(TICKET_REPLACEMENT_FEE_FACTOR);
+        if cost.0 < minimum {
+            bail!(
+                "input is already reserved by the mempool; replacing its pending ticket needs a \
+                 fee of at least {minimum} units"
+            );
+        }
+        let rate = FeeRate(cost.0, cost.1);
+        if costs.iter().any(|(fee, size)| rate <= FeeRate(*fee, *size)) {
+            bail!("a replacement ticket must pay more per byte than the pending ticket");
+        }
+        Ok(())
     }
 
     fn ensure_inputs_available(&self, inputs: &[OutPoint]) -> Result<()> {
@@ -1088,6 +1169,7 @@ impl<R: ChainRepository> Node<R> {
         self.pending_fees.remove(id);
         for input in inputs {
             self.reserved_inputs.remove(input);
+            self.ticket_inputs.remove(input);
         }
     }
 
@@ -1122,12 +1204,18 @@ impl<R: ChainRepository> Node<R> {
                 .flat_map(|transaction| transaction.inputs.iter())
                 .map(|input| input.previous_output.clone()),
         );
-        self.reserved_inputs.extend(
-            self.pending_tickets
-                .values()
-                .flat_map(|ticket| ticket.inputs.iter())
-                .map(|input| input.previous_output.clone()),
-        );
+        self.ticket_inputs = self
+            .pending_tickets
+            .iter()
+            .flat_map(|(id, ticket)| {
+                ticket
+                    .inputs
+                    .iter()
+                    .map(|input| (input.previous_output.clone(), *id))
+            })
+            .collect();
+        self.reserved_inputs
+            .extend(self.ticket_inputs.keys().cloned());
     }
 }
 
@@ -1145,6 +1233,64 @@ fn fallback_sidecar(winner: &Winner) -> Sidecar {
             signature: Vec::new(),
         },
         transactions: Vec::new(),
+    }
+}
+
+/// A fee and the canonical bytes it pays for, ordered by fee per byte without rounding.
+#[derive(Clone, Copy, Debug)]
+struct FeeRate(Amount, usize);
+
+impl Ord for FeeRate {
+    fn cmp(&self, other: &Self) -> RateOrdering {
+        let scaled = |fee: Amount, size: usize| u128::from(fee) * size.max(1) as u128;
+        scaled(self.0, other.1).cmp(&scaled(other.0, self.1))
+    }
+}
+
+impl PartialOrd for FeeRate {
+    fn partial_cmp(&self, other: &Self) -> Option<RateOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for FeeRate {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for FeeRate {}
+
+/// The pending tickets a new one competes with for the next Heartbeat template.
+pub struct TicketSpace {
+    /// Best first, the order a template takes them in.
+    pending: Vec<FeeRate>,
+    capacity: usize,
+}
+
+impl TicketSpace {
+    /// Lowest fee that gets a ticket of `size` bytes selected.
+    pub fn fee_for(&self, size: usize) -> Amount {
+        if self.capacity == 0 {
+            return 1;
+        }
+        let encoded = |size: usize| std::mem::size_of::<u32>() + size;
+        let mut free = TICKET_TEMPLATE_BYTES - std::mem::size_of::<u32>();
+        let mut selected = 0;
+        // The first pending ticket that leaves too little room for this one is the one to outbid.
+        for FeeRate(fee, pending_size) in &self.pending {
+            let bytes = encoded(*pending_size);
+            if bytes > free {
+                continue;
+            }
+            if selected + 1 >= self.capacity || free - bytes < encoded(size) {
+                let outbid = u128::from(*fee) * size as u128 / (*pending_size).max(1) as u128 + 1;
+                return Amount::try_from(outbid).unwrap_or(Amount::MAX);
+            }
+            free -= bytes;
+            selected += 1;
+        }
+        1
     }
 }
 
@@ -1179,26 +1325,16 @@ fn evictions_for<'a>(
     if candidate.1 > budget.max_bytes {
         return None;
     }
-    let rate = |(fee, bytes): (u64, usize)| (u128::from(fee), bytes.max(1) as u128);
-    // a pays less per byte than b when fee_a * size_b < fee_b * size_a.
-    let less = |(left_fee, left_size): (u128, u128), (right_fee, right_size): (u128, u128)| {
-        left_fee * right_size < right_fee * left_size
-    };
-    let candidate_rate = rate(candidate);
+    let candidate_rate = FeeRate(candidate.0, candidate.1);
     let mut cheaper = ids
         .into_iter()
         .map(|id| (*id, costs.get(id).copied().unwrap_or((0, 1))))
-        .filter(|(_, cost)| less(rate(*cost), candidate_rate))
+        .filter(|(_, (fee, size))| FeeRate(*fee, *size) < candidate_rate)
         .collect::<Vec<_>>();
     cheaper.sort_by(|(left_id, left), (right_id, right)| {
-        let (left, right) = (rate(*left), rate(*right));
-        if less(left, right) {
-            std::cmp::Ordering::Less
-        } else if less(right, left) {
-            std::cmp::Ordering::Greater
-        } else {
-            right_id.cmp(left_id)
-        }
+        FeeRate(left.0, left.1)
+            .cmp(&FeeRate(right.0, right.1))
+            .then_with(|| right_id.cmp(left_id))
     });
     let mut evicted = Vec::new();
     for (id, (_, size)) in cheaper {

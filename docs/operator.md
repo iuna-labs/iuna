@@ -147,7 +147,10 @@ ticket larger than a Heartbeat block is refused outright, since it could never
 be mined. A full
 mempool (`10,000` transactions or `32 MiB` of transactions, or `4,096`
 tickets) only admits an object that pays more per byte than the cheapest
-entries it then replaces to make room. This is
+entries it then replaces to make room. A ticket may also replace pending tickets
+that spend the same inputs when it pays at least twice their combined fee and
+more per byte; it never replaces a Ledger transaction. Heartbeat templates take
+pending tickets by fee per byte, highest first. This is
 policy, not consensus: a block containing a cheaper transaction is still
 valid. Per-IP rate limiting belongs in the ingress in front of these routes.
 
@@ -270,8 +273,15 @@ during the ticket's active Heartbeats, pending tickets included: with `N` miners
 that is `(N - 1) / N^2` of the expected subsidy. The consensus-recommended budget
 is the lower bound and available wallet inputs are the upper bound. Counting
 miners instead of reacting to their weight keeps nodes that decide at the same
-time from overbidding together. It recalculates that budget
-before buying another after each ten-Heartbeat interval. This preference and
+time from overbidding together. The inclusion fee is `1` unit
+while the next Heartbeat has room. Otherwise it is the lowest fee that outbids a
+pending ticket per byte, up to the ticket's own budget; when even that is too
+little, the ticket waits with a fee of `1` unit. If an automatic ticket is still
+pending a Heartbeat later and has been outbid, the node replaces it with one that
+pays more. While space is contested, a ticket spends only the outputs that pay
+for the space they take. A pending ticket that someone else funded for this
+node's mining key does not stop the node from buying its own. The node
+recalculates the budget before buying another after each ten-Heartbeat interval. This preference and
 the last purchase height survive restarts; it runs without an open browser. The
 state is reported as `ledger_mining_enabled` by `GET /api/status`.
 
@@ -287,7 +297,7 @@ ticket may consume up to `32` confirmed, unreserved wallet outputs and returns
 their excess to the stable mining address as one change output. Reusing that
 already-public identity prevents continuous mining from consuming the wallet's
 rotating change-address recovery window. It preserves the largest output whenever
-the remaining outputs can fund the ticket, keeping liquid funds available while
+the remaining outputs can fund the ticket at no higher fee, keeping liquid funds available while
 the ticket is pending. Manually submitted tickets retain minimal input selection
 and rotating change addresses.
 
