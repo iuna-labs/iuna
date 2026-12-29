@@ -5,6 +5,13 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.49] - 2026-12-29
+
+### Fixed
+
+- bound compact block reconstruction
+- rank tickets by fee per byte and raise outbid automatic tickets
+
 ## [0.6.48] - 2026-12-26
 
 ### Added
