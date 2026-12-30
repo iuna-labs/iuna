@@ -149,8 +149,9 @@ mempool (`10,000` transactions or `32 MiB` of transactions, or `4,096`
 tickets) only admits an object that pays more per byte than the cheapest
 entries it then replaces to make room. A ticket may also replace pending tickets
 that spend the same inputs when it pays at least twice their combined fee and
-more per byte; it never replaces a Ledger transaction. Heartbeat templates take
-pending tickets by fee per byte, highest first. This is
+more per byte; it never replaces a Ledger transaction. Heartbeat templates
+take pending tickets by fee per byte, highest first. A Ledger block takes pending
+transactions by fee per byte or by fee, whichever collects more in total. This is
 policy, not consensus: a block containing a cheaper transaction is still
 valid. Per-IP rate limiting belongs in the ingress in front of these routes.
 

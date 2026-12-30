@@ -982,31 +982,55 @@ impl<R: ChainRepository> Node<R> {
                 .map(|fee| (fee, *id, transaction))
             })
             .collect::<Vec<_>>();
-        candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-
         // Like Heartbeat templates, reserve the header up front: the winner's signature is added
         // after selection, so counting an unsigned header could overfill the signed block.
-        select_template(
-            &candidates,
-            Template {
-                capacity: usize::MAX,
-                used_bytes: std::mem::size_of::<u32>(),
-                byte_limit: MAX_LEDGER_SIDECAR_BYTES - LEDGER_TEMPLATE_OVERHEAD_BYTES,
-            },
-            |transaction| {
-                transaction
-                    .inputs
-                    .iter()
-                    .map(|input| &input.previous_output)
-                    .collect()
-            },
-            Transaction::canonical_size,
-            Transaction::id,
-            |candidate| {
-                validate_pending_transactions_at(self.chain.tip(), candidate, reference_height)
-                    .is_ok()
-            },
-        )
+        let select = |candidates: &[(Amount, Hash, &Transaction)]| {
+            select_template(
+                candidates,
+                Template {
+                    capacity: usize::MAX,
+                    used_bytes: std::mem::size_of::<u32>(),
+                    byte_limit: MAX_LEDGER_SIDECAR_BYTES - LEDGER_TEMPLATE_OVERHEAD_BYTES,
+                },
+                |transaction| {
+                    transaction
+                        .inputs
+                        .iter()
+                        .map(|input| &input.previous_output)
+                        .collect()
+                },
+                Transaction::canonical_size,
+                Transaction::id,
+                |candidate| {
+                    validate_pending_transactions_at(self.chain.tip(), candidate, reference_height)
+                        .is_ok()
+                },
+            )
+        };
+        let fees = candidates
+            .iter()
+            .map(|(fee, id, _)| (*id, *fee))
+            .collect::<BTreeMap<_, _>>();
+        let total = |selected: &[Transaction]| {
+            selected
+                .iter()
+                .filter_map(|transaction| fees.get(&transaction.id()))
+                .fold(0u64, |total, fee| total.saturating_add(*fee))
+        };
+        sort_by_fee_rate(&mut candidates, Transaction::canonical_size);
+        let by_rate = select(&candidates);
+        if by_rate.len() == candidates.len() {
+            return by_rate;
+        }
+        // Nodes keep the candidate with the highest total fee, so this must be the better of both
+        // orders: a large transaction still wins when it pays more than all it displaces.
+        candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+        let by_fee = select(&candidates);
+        if total(&by_fee) > total(&by_rate) {
+            by_fee
+        } else {
+            by_rate
+        }
     }
 
     fn select_tickets(&self, excluded_inputs: &BTreeSet<&OutPoint>) -> Vec<TicketTransaction> {
@@ -1025,11 +1049,7 @@ impl<R: ChainRepository> Node<R> {
                     .map(|fee| (fee, *id, ticket))
             })
             .collect::<Vec<_>>();
-        // Per byte, because bytes are what runs out: by absolute fee, one ticket that fills the
-        // Heartbeat would displace every smaller one by paying a single unit more.
-        candidates.sort_by_cached_key(|(fee, id, ticket)| {
-            (Reverse(FeeRate(*fee, ticket.canonical_size())), *id)
-        });
+        sort_by_fee_rate(&mut candidates, TicketTransaction::canonical_size);
 
         // Excess tickets stay pending: a template over the tracked cap could never be mined.
         select_template(
@@ -1346,6 +1366,13 @@ fn evictions_for<'a>(
         }
     }
     None
+}
+
+/// Sorts template candidates best first: by fee per byte, because bytes are what runs out. By
+/// absolute fee, one object that fills the block would displace every smaller one by paying a
+/// single unit more.
+fn sort_by_fee_rate<T>(candidates: &mut [(Amount, Hash, &T)], size: impl Fn(&T) -> usize) {
+    candidates.sort_by_cached_key(|(fee, id, item)| (Reverse(FeeRate(*fee, size(item))), *id));
 }
 
 struct Template {
@@ -2322,5 +2349,57 @@ mod tests {
     #[test]
     fn template_skips_a_ticket_that_spends_a_candidate_input_submitted_after_it() {
         mine_past_a_ticket_conflicting_with_the_candidate(true);
+    }
+
+    #[test]
+    fn a_block_filling_transaction_must_outbid_all_it_displaces_together() {
+        let (mut node, winner, _) = node_with_pre_deadline_winner();
+        let genesis_address = address_from_public_key(&GENESIS_MINER);
+        let coins = node
+            .chain()
+            .tip()
+            .utxos
+            .iter()
+            .filter(|(_, output)| output.owner == genesis_address && output.value > 50_000)
+            .map(|(point, output)| (point.clone(), output.clone()))
+            .take(4)
+            .collect::<Vec<_>>();
+        let mut large = genesis_payment(&coins[0], [52; 32], 2_000);
+        let filler = (MAX_LEDGER_TRANSACTION_BYTES - large.canonical_size()) / 40;
+        large.outputs[0].value -= filler as u64;
+        large.outputs.extend(vec![
+            Output {
+                owner: [53; 32],
+                value: 1,
+            };
+            filler
+        ]);
+        let digest = large.signing_digest(0, &[coins[0].1.value]).unwrap();
+        *large.inputs[0].signature_mut() = SigningKey::from_bytes(&GENESIS_SECRET)
+            .sign(&digest)
+            .to_bytes()
+            .to_vec();
+        node.submit_transaction(large.clone()).unwrap();
+        let selected = |node: &Node<MemoryRepository>| {
+            node.select_ledger_transactions(winner.heartbeat_height)
+                .iter()
+                .map(Transaction::id)
+                .collect::<BTreeSet<_>>()
+        };
+
+        // Together 1,800: the large transaction is worth more to the winner.
+        let mut small = BTreeSet::new();
+        for (index, coin) in coins[1..3].iter().enumerate() {
+            let payment = genesis_payment(coin, [60 + index as u8; 32], 900);
+            small.insert(payment.id());
+            node.submit_transaction(payment).unwrap();
+        }
+        assert_eq!(selected(&node), BTreeSet::from([large.id()]));
+
+        // A third makes it 2,700, although each still pays less than the large one.
+        let payment = genesis_payment(&coins[3], [63; 32], 900);
+        small.insert(payment.id());
+        node.submit_transaction(payment).unwrap();
+        assert_eq!(selected(&node), small);
     }
 }
