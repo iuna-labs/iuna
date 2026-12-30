@@ -31,8 +31,8 @@ use crate::{
         consensus_peer::PeerSession,
         consensus_store::ConsensusChainStore,
     },
-    app::consensus_node::Node,
-    consensus::{HeartbeatBlock, Sidecar, TicketTransaction, Transaction},
+    app::consensus_node::{ChainRepository, Node},
+    consensus::{Hash, HeartbeatBlock, Sidecar, TicketTransaction, Transaction},
 };
 
 const MAX_INBOUND_SESSIONS: usize = 128;
@@ -1406,6 +1406,78 @@ async fn run_outbound_peer(
     }
 }
 
+/// What a peer sent that this node did not hold yet, to relay whatever the node accepts.
+#[derive(Default)]
+struct Unseen {
+    transactions: BTreeSet<Hash>,
+    tickets: BTreeSet<Hash>,
+    candidates: BTreeSet<Hash>,
+}
+
+impl Unseen {
+    fn in_envelope<R: ChainRepository>(node: &Node<R>, envelope: &Envelope) -> Self {
+        let mut unseen = Self::default();
+        match envelope {
+            Envelope::Transactions { transactions } => {
+                unseen.transactions = transactions
+                    .iter()
+                    .map(Transaction::id)
+                    .filter(|id| !node.has_pending_transaction(id))
+                    .collect();
+            }
+            Envelope::Tickets { tickets } => {
+                unseen.tickets = tickets
+                    .iter()
+                    .map(TicketTransaction::id)
+                    .filter(|id| !node.has_pending_ticket(id))
+                    .collect();
+            }
+            Envelope::Candidates { candidates } => {
+                unseen.candidates = candidates
+                    .iter()
+                    .map(|candidate| candidate.header.hash())
+                    .filter(|hash| !node.has_pending_candidate(hash))
+                    .collect();
+            }
+            _ => {}
+        }
+        unseen
+    }
+
+    /// The copies the node validated, never the peer's: an invalid object can carry the hash of a
+    /// valid one, as a candidate's hash covers only its header.
+    fn accepted<R: ChainRepository>(&self, node: &Node<R>) -> Vec<Envelope> {
+        let mut gossip = Vec::new();
+        let transactions = self
+            .transactions
+            .iter()
+            .filter_map(|id| node.pending_transaction(id).cloned())
+            .collect::<Vec<_>>();
+        if !transactions.is_empty() {
+            gossip.push(Envelope::Transactions { transactions });
+        }
+        let tickets = self
+            .tickets
+            .iter()
+            .filter_map(|id| node.pending_ticket(id).cloned())
+            .collect::<Vec<_>>();
+        if !tickets.is_empty() {
+            gossip.push(Envelope::Tickets { tickets });
+        }
+        if !self.candidates.is_empty() {
+            let candidates = node
+                .pending_candidates()
+                .into_iter()
+                .filter(|candidate| self.candidates.contains(&candidate.header.hash()))
+                .collect::<Vec<_>>();
+            if !candidates.is_empty() {
+                gossip.push(Envelope::Candidates { candidates });
+            }
+        }
+        gossip
+    }
+}
+
 async fn run_connection(
     stream: TcpStream,
     mut outbound: broadcast::Receiver<Envelope>,
@@ -1589,32 +1661,7 @@ async fn run_connection(
                 let (responses, gossip) = {
                     let mut node = node.lock().await;
                     let before_tip = node.status().tip;
-                    let unseen_transactions = match &envelope {
-                        Envelope::Transactions { transactions } => transactions
-                            .iter()
-                            .filter(|transaction| !node.has_pending_transaction(&transaction.id()))
-                            .map(|transaction| (transaction.id(), transaction.clone()))
-                            .collect::<std::collections::BTreeMap<_, _>>(),
-                        _ => std::collections::BTreeMap::new(),
-                    };
-                    let unseen_tickets = match &envelope {
-                        Envelope::Tickets { tickets } => tickets
-                            .iter()
-                            .filter(|ticket| !node.has_pending_ticket(&ticket.id()))
-                            .map(|ticket| (ticket.id(), ticket.clone()))
-                            .collect::<std::collections::BTreeMap<_, _>>(),
-                        _ => std::collections::BTreeMap::new(),
-                    };
-                    let unseen_candidates = match &envelope {
-                        Envelope::Candidates { candidates } => candidates
-                            .iter()
-                            .filter(|candidate| {
-                                !node.has_pending_candidate(&candidate.header.hash())
-                            })
-                            .map(|candidate| (candidate.header.hash(), candidate.clone()))
-                            .collect::<std::collections::BTreeMap<_, _>>(),
-                        _ => std::collections::BTreeMap::new(),
-                    };
+                    let unseen = Unseen::in_envelope(&node, &envelope);
                     let responses = session.handle(&mut node, envelope, unix_time_secs())?;
                     let mut gossip = Vec::new();
                     let after_tip = node.status().tip;
@@ -1623,30 +1670,7 @@ async fn run_connection(
                             block_hashes: vec![after_tip],
                         });
                     }
-                    let transactions = unseen_transactions
-                        .into_iter()
-                        .filter(|(id, _)| node.has_pending_transaction(id))
-                        .map(|(_, transaction)| transaction)
-                        .collect::<Vec<_>>();
-                    if !transactions.is_empty() {
-                        gossip.push(Envelope::Transactions { transactions });
-                    }
-                    let tickets = unseen_tickets
-                        .into_iter()
-                        .filter(|(id, _)| node.has_pending_ticket(id))
-                        .map(|(_, ticket)| ticket)
-                        .collect::<Vec<_>>();
-                    if !tickets.is_empty() {
-                        gossip.push(Envelope::Tickets { tickets });
-                    }
-                    let candidates = unseen_candidates
-                        .into_iter()
-                        .filter(|(hash, _)| node.has_pending_candidate(hash))
-                        .map(|(_, candidate)| candidate)
-                        .collect::<Vec<_>>();
-                    if !candidates.is_empty() {
-                        gossip.push(Envelope::Candidates { candidates });
-                    }
+                    gossip.extend(unseen.accepted(&node));
                     (responses, gossip)
                 };
                 if let Some(activity) = &activity {
@@ -1838,7 +1862,11 @@ mod tests {
     use super::*;
     use crate::{
         adapters::consensus_store::ConsensusChainStore,
-        consensus::{CandidateHeader, Chain, PROTOCOL_VERSION, chain_params, merkle_root},
+        app::wallet_commands::{TicketParameters, Wallet},
+        consensus::{
+            CandidateHeader, Chain, HEARTBEAT_TARGET_INTERVAL_SECS, INITIAL_LEDGER_SUBSIDY,
+            PROTOCOL_VERSION, chain_params, merkle_root, minimum_ticket_budget,
+        },
     };
 
     #[test]
@@ -1867,6 +1895,83 @@ mod tests {
         ] {
             assert!(invalid.parse::<PeerAddress>().is_err(), "{invalid}");
         }
+    }
+
+    const GENESIS_SEED: [u8; 32] = [
+        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c,
+        0xc4, 0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae,
+        0x7f, 0x60,
+    ];
+
+    #[derive(Clone, Default)]
+    struct MemoryRepository(Arc<StdMutex<Option<Chain>>>);
+
+    impl ChainRepository for MemoryRepository {
+        fn load(&self) -> Result<Option<Chain>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        fn save(&self, chain: &Chain) -> Result<()> {
+            *self.0.lock().unwrap() = Some(chain.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_candidate_is_relayed_as_validated_not_as_received() {
+        let wallet = Wallet::from_seed(GENESIS_SEED);
+        let budget = minimum_ticket_budget(1, INITIAL_LEDGER_SUBSIDY).unwrap();
+        let timestamp = |height: u64| {
+            chain_params().genesis_timestamp + height * HEARTBEAT_TARGET_INTERVAL_SECS
+        };
+        let (mut node, candidate) = (0u32..10_000)
+            .find_map(|seed| {
+                let mut node = Node::open(MemoryRepository::default()).unwrap();
+                let mut lottery_seed = [0u8; 32];
+                lottery_seed[28..].copy_from_slice(&seed.to_be_bytes());
+                let parameters = TicketParameters {
+                    budget,
+                    duration: 1,
+                    fee: 1,
+                    mining_public_key: wallet.public_key(),
+                    lottery_seed,
+                };
+                let ticket = wallet
+                    .build_ticket(node.chain().tip(), &BTreeSet::new(), parameters)
+                    .unwrap();
+                node.mine_block(timestamp(1), [31; 32], vec![ticket], None)
+                    .unwrap();
+                wallet
+                    .submit_transaction(&mut node, [32; 32], 1_000_000, 11)
+                    .unwrap();
+                for height in 2..=7 {
+                    node.mine_next(timestamp(height), [31; 32]).unwrap();
+                }
+                let draft = node.candidate_drafts(wallet.public_key()).unwrap().pop()?;
+                Some((node, wallet.sign_candidate(draft).unwrap()))
+            })
+            .expect("a ticket wins a Ledger lottery");
+        assert!(!candidate.transactions.is_empty());
+        // The hash covers only the header, so this copy shares it.
+        let mut tampered = candidate.clone();
+        tampered.transactions.clear();
+
+        let envelope = Envelope::Candidates {
+            candidates: vec![candidate.clone(), tampered],
+        };
+        let unseen = Unseen::in_envelope(&node, &envelope);
+        let tip = node.status().tip;
+        let mut session = PeerSession::default();
+        session
+            .handle(&mut node, Envelope::Hello(Hello::new(7, tip)), timestamp(7))
+            .unwrap();
+        session.handle(&mut node, envelope, timestamp(7)).unwrap();
+
+        let gossip = unseen.accepted(&node);
+        let [Envelope::Candidates { candidates }] = gossip.as_slice() else {
+            panic!("expected only the candidate");
+        };
+        assert_eq!(candidates, &[candidate]);
     }
 
     #[test]

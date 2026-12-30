@@ -289,6 +289,10 @@ impl PeerSession {
     }
 
     fn cache_transaction(&mut self, transaction: Transaction) {
+        // The cache goes by ID, so an invalid transaction must not take the place of a valid one.
+        if !transaction.has_unambiguous_layout() {
+            return;
+        }
         let id = transaction.id();
         if self.relay_transactions.contains_key(&id) {
             return;
@@ -440,9 +444,9 @@ mod tests {
             wallet_commands::{TicketParameters, Wallet},
         },
         consensus::{
-            Chain, HEARTBEAT_TARGET_INTERVAL_SECS, INITIAL_LEDGER_SUBSIDY, OutPoint, Output,
-            PROTOCOL_VERSION, TicketInput, TicketTransaction, Transaction, chain_params,
-            minimum_ticket_budget,
+            Chain, Condition, HEARTBEAT_TARGET_INTERVAL_SECS, INITIAL_LEDGER_SUBSIDY, Input,
+            KeyRef, OutPoint, Output, PROTOCOL_VERSION, TRANSACTION_VERSION, TicketInput,
+            TicketTransaction, Transaction, Witness, chain_params, minimum_ticket_budget,
         },
     };
 
@@ -809,6 +813,34 @@ mod tests {
                 .relay_transactions
                 .contains_key(&transaction(capacity as u8).id())
         );
+    }
+
+    #[test]
+    fn a_transaction_with_an_ambiguous_layout_is_not_cached() {
+        let mut transaction = Transaction {
+            version: PROTOCOL_VERSION,
+            inputs: vec![Input {
+                previous_output: OutPoint {
+                    transaction_id: [1; 32],
+                    output_index: 0,
+                },
+                condition: Condition::Key(KeyRef {
+                    scheme: 1,
+                    public_key: [2; 32],
+                }),
+                witness: Witness::Key {
+                    signature: vec![3; 64],
+                },
+            }],
+            outputs: Vec::new(),
+        };
+        let mut session = PeerSession::default();
+        session.cache_transaction(transaction.clone());
+        assert!(session.relay_transactions.is_empty());
+
+        transaction.version = TRANSACTION_VERSION;
+        session.cache_transaction(transaction);
+        assert_eq!(session.relay_transactions.len(), 1);
     }
 
     #[test]

@@ -638,11 +638,17 @@ impl Transaction {
 
     /// Whether this transaction uses the encoding from before version 4. That encoding can only
     /// express Ed25519 key inputs, so any other input selects the version 4 encoding even in an
-    /// older version, which validation then rejects. Two different transactions therefore never
-    /// share an encoding, an ID or a signing digest.
+    /// older version. See [`Self::has_unambiguous_layout`] for what that means for IDs.
     fn legacy_layout(&self) -> bool {
         self.version < TRANSACTION_VERSION
             && self.inputs.iter().all(|input| input.legacy_key().is_some())
+    }
+
+    /// Whether the ID stands for this transaction alone. The encoding does not mark its layout, so
+    /// an older version in the version 4 layout can have the bytes, and with them the ID, of
+    /// another transaction in the old layout. Such a transaction is never valid.
+    pub fn has_unambiguous_layout(&self) -> bool {
+        self.version >= TRANSACTION_VERSION || self.legacy_layout()
     }
 
     /// The signed encoding (`include_signatures == false`) of a version 4 transaction commits to
@@ -2863,7 +2869,8 @@ fn validate_header_shell(parent: &ConsensusState, block: &HeartbeatBlock, now: u
 /// Whether the body is the one the header commits to. Block IDs cover the header alone, so without
 /// this anyone could attach another body to an honest block's hash. The order checks belong here:
 /// `merkle_root` repeats the last node of an odd level, so a list and the same list with its tail
-/// repeated share a root, and only strictly ascending IDs leave a single body per root.
+/// repeated share a root, and only strictly ascending IDs leave a single body per root. So does
+/// the layout check, as a transaction ID only names one transaction within a single layout.
 fn check_body_commitments(block: &HeartbeatBlock) -> Result<()> {
     let header = &block.header;
     if block.canonical_size() > MAX_HEARTBEAT_BLOCK_BYTES {
@@ -2900,6 +2907,13 @@ fn check_body_commitments(block: &HeartbeatBlock) -> Result<()> {
 fn check_sidecar_commitments(sidecar: &Sidecar) -> Result<()> {
     if sidecar.canonical().len() > MAX_LEDGER_SIDECAR_BYTES {
         return Err(ConsensusError::Invalid("Ledger sidecar exceeds 512 KiB"));
+    }
+    if !sidecar
+        .transactions
+        .iter()
+        .all(Transaction::has_unambiguous_layout)
+    {
+        return Err(ConsensusError::Invalid("invalid transaction layout"));
     }
     let transaction_ids = sidecar
         .transactions
@@ -4383,6 +4397,47 @@ mod tests {
                 "Ledger transactions are not in canonical order"
             ))
         );
+    }
+
+    #[test]
+    fn a_block_with_an_ambiguous_transaction_layout_is_not_remembered_as_rejected() {
+        // An input that only the version 4 layout can express, in a version 3 transaction.
+        let transaction = key_transaction(
+            PROTOCOL_VERSION,
+            KeyRef {
+                scheme: 1,
+                public_key: [3; 32],
+            },
+        );
+        let sidecar = Sidecar {
+            header: CandidateHeader {
+                version: PROTOCOL_VERSION,
+                lottery_heartbeat: [0; 32],
+                lottery_height: 0,
+                parent_anchor: [0; 32],
+                ticket_id: [0; 32],
+                slot: 0,
+                lottery_output: [0; 32],
+                transactions_root: merkle_root(&[transaction.id()]),
+                signature: Vec::new(),
+            },
+            transactions: vec![transaction],
+        };
+        let mut chain = Chain::from_genesis().unwrap();
+        let now = chain_params().genesis_timestamp + 60;
+        let (mut block, _) = mine_child(chain.tip(), now, [57; 32], Vec::new(), None).unwrap();
+        block.header.candidate_hash = Some(sidecar.header.hash());
+        block.sidecar = Some(sidecar);
+        while check_proof_of_work(&block.header).is_err() {
+            block.header.nonce += 1;
+        }
+
+        // Its ID may belong to an honest block with another body, which must stay acceptable.
+        assert_eq!(
+            chain.submit(block, now),
+            Err(ConsensusError::Invalid("invalid transaction layout"))
+        );
+        assert!(chain.rejected.is_empty());
     }
 
     #[test]
