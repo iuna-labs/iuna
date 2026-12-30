@@ -5,6 +5,13 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.50] - 2026-12-30
+
+### Fixed
+
+- relay and remember only validated objects
+- fill Ledger blocks by fee per byte when that collects more
+
 ## [0.6.49] - 2026-12-29
 
 ### Fixed
