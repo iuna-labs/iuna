@@ -56,6 +56,11 @@ const MAX_PENDING_LEDGER_BYTES: usize = 64 * MAX_LEDGER_SIDECAR_BYTES;
 /// Mempool relay policy, not consensus: one unit per started 1,000 canonical bytes, so a typical
 /// transaction needs at least 1 unit and free transactions cannot fill the mempool.
 pub const MIN_RELAY_FEE_PER_KB: u64 = 1;
+/// Mempool relay policy, not consensus: the least each output of a transaction with more than one
+/// output may hold, 0.001 IUNA. Every node keeps each unspent output in memory, so splitting a
+/// balance into countless tiny ones must tie up a real amount. A single output is exempt: it adds
+/// nothing to the inputs it replaces, and this way any output can be spent, HTLCs included.
+pub const MIN_RELAY_OUTPUT_VALUE: Amount = 100_000;
 const MAX_PENDING_TICKETS: usize = 4_096;
 const MAX_PENDING_CANDIDATES: usize = 256;
 /// How many times the fee of the pending tickets it replaces a ticket must pay. Doubling bounds how
@@ -686,6 +691,23 @@ impl<R: ChainRepository> Node<R> {
     }
 
     pub fn submit_transaction(&mut self, transaction: Transaction) -> Result<u64> {
+        if transaction.outputs.len() > 1
+            && transaction
+                .outputs
+                .iter()
+                .any(|output| output.value < MIN_RELAY_OUTPUT_VALUE)
+        {
+            bail!(
+                "each output of a Ledger transaction with more than one must hold at least \
+                 {MIN_RELAY_OUTPUT_VALUE} units"
+            );
+        }
+        self.resubmit_transaction(transaction)
+    }
+
+    /// Admits a transaction that this node or the chain accepted before, whatever its outputs
+    /// hold: refusing it now would drop a payment already made.
+    pub fn resubmit_transaction(&mut self, transaction: Transaction) -> Result<u64> {
         let id = transaction.id();
         if self.pending_transactions.contains_key(&id) {
             bail!("Ledger transaction is already pending");
@@ -1159,7 +1181,7 @@ impl<R: ChainRepository> Node<R> {
             restored += usize::from(self.submit_ticket(ticket).is_ok());
         }
         for transaction in transactions {
-            restored += usize::from(self.submit_transaction(transaction).is_ok());
+            restored += usize::from(self.resubmit_transaction(transaction).is_ok());
         }
         for candidate in candidates {
             restored += usize::from(self.submit_candidate(candidate).unwrap_or(false));
@@ -1785,7 +1807,7 @@ mod tests {
         oversized.outputs = vec![
             Output {
                 owner: [41; 32],
-                value: 1,
+                value: MIN_RELAY_OUTPUT_VALUE,
             };
             MAX_LEDGER_SIDECAR_BYTES / 40
         ];
@@ -1793,6 +1815,51 @@ mod tests {
         assert!(
             format!("{error:#}").contains("larger than a Ledger block"),
             "{error:#}"
+        );
+    }
+
+    #[test]
+    fn tiny_outputs_are_relayed_only_when_alone() {
+        let mut node = Node::open(MemoryRepository::default()).unwrap();
+        let template = signed_genesis_transaction(&node);
+        let spending = |values: &[Amount]| {
+            let mut transaction = template.clone();
+            transaction.outputs = values
+                .iter()
+                .map(|value| Output {
+                    owner: [41; 32],
+                    value: *value,
+                })
+                .collect();
+            let digest = transaction.signing_digest(0, &[GENESIS_REWARD]).unwrap();
+            *transaction.inputs[0].signature_mut() = SigningKey::from_bytes(&GENESIS_SECRET)
+                .sign(&digest)
+                .to_bytes()
+                .to_vec();
+            transaction
+        };
+
+        let rest = GENESIS_REWARD - 2 * MIN_RELAY_OUTPUT_VALUE;
+        let error = node
+            .submit_transaction(spending(&[rest, MIN_RELAY_OUTPUT_VALUE - 1]))
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("must hold at least"),
+            "{error:#}"
+        );
+        assert_eq!(node.pending_transaction_count(), 0);
+
+        node.submit_transaction(spending(&[rest, MIN_RELAY_OUTPUT_VALUE]))
+            .unwrap();
+        let mut other = Node::open(MemoryRepository::default()).unwrap();
+        other.submit_transaction(spending(&[1])).unwrap();
+
+        // One accepted before this rule survives a restart.
+        let mut restarted = Node::open(MemoryRepository::default()).unwrap();
+        let old = spending(&[rest, 1]);
+        assert_eq!(
+            restarted.restore_mempool(vec![old], Vec::new(), Vec::new()),
+            1
         );
     }
 
@@ -2379,7 +2446,7 @@ mod tests {
             .sign(&digest)
             .to_bytes()
             .to_vec();
-        node.submit_transaction(large.clone()).unwrap();
+        node.resubmit_transaction(large.clone()).unwrap();
         let selected = |node: &Node<MemoryRepository>| {
             node.select_ledger_transactions(winner.heartbeat_height)
                 .iter()

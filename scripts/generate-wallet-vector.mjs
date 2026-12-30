@@ -6,7 +6,7 @@ const seed = new Uint8Array(32);
 const wallet = await core.walletFromEntropy(seed);
 const receive0 = await wallet.keyAt(0, 0);
 const change0 = await wallet.keyAt(1, 0);
-const inputValues = [1000, 500];
+const inputValues = [1_000_000, 500_000];
 
 // One vector per transaction version: before activation, and once every next candidate accepts
 // version 4.
@@ -17,11 +17,11 @@ for (const [file, heartbeatHeight] of [
   const transaction = await core.buildSignedTransaction({
     wallet,
     utxos: [
-      { transaction_id: "11".repeat(32), output_index: 3, value: 1000, reserved: false },
-      { transaction_id: "33".repeat(32), output_index: 0, value: 500, reserved: false },
+      { transaction_id: "11".repeat(32), output_index: 3, value: 1_000_000, reserved: false },
+      { transaction_id: "33".repeat(32), output_index: 0, value: 500_000, reserved: false },
     ],
     recipient: "22".repeat(32),
-    amount: 1200,
+    amount: 1_200_000,
     fee: 10,
     changeIndex: 0,
     heartbeatHeight,

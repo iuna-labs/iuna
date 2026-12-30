@@ -37,27 +37,27 @@ test('browser wallet builds signatures accepted by Ed25519', async () => {
   const wallet = await core.walletFromEntropy(new Uint8Array(32));
   const transaction = await core.buildSignedTransaction({
     wallet,
-    utxos: [{ transaction_id: '11'.repeat(32), output_index: 3, value: 1000, reserved: false }],
+    utxos: [{ transaction_id: '11'.repeat(32), output_index: 3, value: 1_000_000, reserved: false }],
     recipient: '22'.repeat(32),
-    amount: 600,
+    amount: 600_000,
     fee: 10,
   });
 
   assert.equal(transaction.version, 3);
-  assert.deepEqual(transaction.outputs.map((output) => output.value), [600, 390]);
+  assert.deepEqual(transaction.outputs.map((output) => output.value), [600_000, 399_990]);
   assert.notEqual(core.bytesHex(transaction.outputs[1].owner), wallet.addressHex);
   assert.equal(transaction.inputs[0].signature.length, 64);
   const publicKey = await crypto.subtle.importKey('raw', wallet.publicKey, 'Ed25519', false, ['verify']);
   assert.equal(
-    await crypto.subtle.verify('Ed25519', publicKey, new Uint8Array(transaction.inputs[0].signature), await core.signingDigest(transaction, 0, [1000])),
+    await crypto.subtle.verify('Ed25519', publicKey, new Uint8Array(transaction.inputs[0].signature), await core.signingDigest(transaction, 0, [1_000_000])),
     true,
   );
 
   const next = await core.buildSignedTransaction({
     wallet,
-    utxos: [{ transaction_id: '11'.repeat(32), output_index: 3, value: 1000, reserved: false }],
+    utxos: [{ transaction_id: '11'.repeat(32), output_index: 3, value: 1_000_000, reserved: false }],
     recipient: '22'.repeat(32),
-    amount: 600,
+    amount: 600_000,
     fee: 10,
     changeIndex: 1,
   });
@@ -303,9 +303,9 @@ test('sent activity separates pending, mined and dropped transactions', async ()
   const wallet = await core.walletFromEntropy(new Uint8Array(32));
   const transaction = await core.buildSignedTransaction({
     wallet,
-    utxos: [{ transaction_id: '11'.repeat(32), output_index: 3, value: 1000, reserved: false }],
+    utxos: [{ transaction_id: '11'.repeat(32), output_index: 3, value: 1_000_000, reserved: false }],
     recipient: '22'.repeat(32),
-    amount: 600,
+    amount: 600_000,
     fee: 1,
   });
   const inputs = core.spentOutpoints(transaction);
@@ -442,11 +442,11 @@ test('browser wallet reproduces the vectors verified by the Rust validator', asy
     const transaction = await core.buildSignedTransaction({
       wallet,
       utxos: [
-        { transaction_id: '11'.repeat(32), output_index: 3, value: 1000, reserved: false },
-        { transaction_id: '33'.repeat(32), output_index: 0, value: 500, reserved: false },
+        { transaction_id: '11'.repeat(32), output_index: 3, value: 1_000_000, reserved: false },
+        { transaction_id: '33'.repeat(32), output_index: 0, value: 500_000, reserved: false },
       ],
       recipient: '22'.repeat(32),
-      amount: 1200,
+      amount: 1_200_000,
       fee: 10,
       heartbeatHeight: vector.heartbeat_height,
     });
@@ -459,7 +459,7 @@ test('browser wallet reproduces the vectors verified by the Rust validator', asy
       assert.equal(core.bytesHex(await core.signingDigest(transaction, index, vector.input_values)), digest);
     }
 
-    const lied = await core.signingDigest(transaction, 0, [10, 500]);
+    const lied = await core.signingDigest(transaction, 0, [10, 500_000]);
     assert.notEqual(core.bytesHex(lied), vector.signing_digests[0]);
   }
 });
@@ -501,26 +501,50 @@ test('transfer sizes and limits match the node wallet', () => {
   assert.ok(core.transactionSize(core.MAX_TRANSFER_INPUTS + 1, 2) > core.MAX_LEDGER_TRANSACTION_BYTES);
   assert.equal(core.minimumRelayFee(1_000), 1);
   assert.equal(core.minimumRelayFee(1_001), 2);
+  assert.match(rust, /pub const MIN_RELAY_OUTPUT_VALUE: Amount = 100_000;/);
+  assert.equal(core.MIN_RELAY_OUTPUT_VALUE, 100_000);
 });
 
 test('transfers spend the largest outputs and raise a too-low fee to the relay minimum', () => {
   const utxo = (index, value, reserved = false) => ({ transaction_id: index.toString(16).padStart(64, '0'), output_index: 0, value, reserved });
-  const plan = core.planTransfer({ utxos: [utxo(1, 5), utxo(2, 100), utxo(3, 7), utxo(4, 60, true)], amount: 101, fee: 1 });
-  assert.deepEqual(plan.selected.map((item) => item.value), [100, 7]);
+  const plan = core.planTransfer({ utxos: [utxo(1, 500_000), utxo(2, 10_000_000), utxo(3, 700_000), utxo(4, 6_000_000, true)], amount: 10_100_000, fee: 1 });
+  assert.deepEqual(plan.selected.map((item) => item.value), [10_000_000, 700_000]);
   assert.equal(plan.raised, false);
 
-  const dust = Array.from({ length: 20 }, (_, index) => utxo(index + 1, 10));
-  const raised = core.planTransfer({ utxos: dust, amount: 150, fee: 1 });
+  const dust = Array.from({ length: 20 }, (_, index) => utxo(index + 1, 1_000_000));
+  const raised = core.planTransfer({ utxos: dust, amount: 15_000_000, fee: 1 });
   // 16 inputs plus change are 2,378 bytes, so the relay minimum is 3 units.
   assert.equal(raised.selected.length, 16);
   assert.equal(raised.fee, 3);
   assert.equal(raised.raised, true);
 
   const maximum = core.maximumTransfer(dust, 1);
-  assert.deepEqual({ ...maximum }, { amount: 197, fee: 3, inputs: 20, limited: false });
+  assert.deepEqual({ ...maximum }, { amount: 19_999_997, fee: 3, inputs: 20, limited: false });
   const exact = core.planTransfer({ utxos: dust, amount: maximum.amount, fee: maximum.fee });
   assert.equal(exact.selected.length, 20);
   assert.equal(exact.raised, false);
+});
+
+test('change too small to relay takes another output or joins the fee', async () => {
+  const utxos = (...values) => values.map((value, index) => ({ transaction_id: (index + 1).toString(16).padStart(64, '0'), output_index: 0, value, reserved: false }));
+  const plan = (values, amount) => {
+    const { selected, fee, raised, leftover } = core.planTransfer({ utxos: utxos(...values), amount, fee: 1 });
+    return { inputs: selected.length, fee, raised, leftover };
+  };
+  assert.deepEqual(plan([1_000_000, 500_000], 950_000), { inputs: 2, fee: 1, raised: false, leftover: 0 });
+  assert.deepEqual(plan([1_000_000], 950_000), { inputs: 1, fee: 50_000, raised: true, leftover: 49_999 });
+  assert.deepEqual(plan([200_001], 100_000), { inputs: 1, fee: 1, raised: false, leftover: 0 });
+  assert.deepEqual(plan([10], 9), { inputs: 1, fee: 1, raised: false, leftover: 0 });
+  assert.throws(() => plan([1_000_000], 99_999), /at least 0.001 IUNA/);
+  // Raising the fee to the relay minimum of 3 units uses up the change.
+  assert.deepEqual(plan(Array(20).fill(4_000), 79_997), { inputs: 20, fee: 3, raised: true, leftover: 0 });
+
+  const wallet = await core.walletFromEntropy(new Uint8Array(32));
+  const transfer = { wallet, utxos: utxos(1_000_000), recipient: '22'.repeat(32), amount: 950_000 };
+  await assert.rejects(core.buildSignedTransaction({ ...transfer, fee: 1 }), /fee must be 0.0005 IUNA/);
+  // The fee shown for confirmation is the one that gets signed.
+  const transaction = await core.buildSignedTransaction({ ...transfer, fee: 50_000 });
+  assert.deepEqual(transaction.outputs.map((output) => output.value), [950_000]);
 });
 
 test('a transfer needing more inputs than one transaction holds is refused', () => {
@@ -538,17 +562,17 @@ test('a transfer needing more inputs than one transaction holds is refused', () 
 
 test('signing refuses a fee the node would not relay', async () => {
   const wallet = await core.walletFromEntropy(new Uint8Array(32));
-  const utxos = Array.from({ length: 20 }, (_, index) => ({ transaction_id: (index + 1).toString(16).padStart(64, '0'), output_index: 0, value: 10, reserved: false }));
+  const utxos = Array.from({ length: 20 }, (_, index) => ({ transaction_id: (index + 1).toString(16).padStart(64, '0'), output_index: 0, value: 1_000_000, reserved: false }));
   await assert.rejects(
-    core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 150, fee: 1 }),
+    core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 15_000_000, fee: 1 }),
     /below the relay minimum of 0.00000003 IUNA/,
   );
   const heartbeatHeight = core.TRANSACTION_V4_HEIGHT + 2;
-  const transaction = await core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 150, fee: 3, heartbeatHeight });
+  const transaction = await core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 15_000_000, fee: 3, heartbeatHeight });
   assert.equal(transaction.inputs.length, 16);
   assert.equal(core.canonicalTransaction(transaction).length, core.transactionSize(16, 2));
   // Version 3 inputs are 7 bytes smaller, so the estimate covers them too.
-  const old = await core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 150, fee: 3 });
+  const old = await core.buildSignedTransaction({ wallet, utxos, recipient: '22'.repeat(32), amount: 15_000_000, fee: 3 });
   assert.equal(core.canonicalTransaction(old).length + 16 * 7, core.transactionSize(16, 2));
 });
 

@@ -126,7 +126,7 @@ function renderBackup(seedPhrase) {
 
 function renderConfirm() {
   const spendable = Number(view.spendable_balance) - pendingTransfer.amount - pendingTransfer.fee;
-  app.innerHTML = shell(`<h1>Confirm transfer</h1><p>Check the full recipient address. Ledger transactions cannot be reversed.</p><div class="address"><span class="label">Recipient</span><code>${escape(pendingTransfer.recipient)}</code></div><div class="stats"><div class="stat"><span>Amount</span><strong>${escape(formatIuna(pendingTransfer.amount))} IUNA</strong></div><div class="stat"><span>Fee</span><strong>${escape(formatIuna(pendingTransfer.fee))} IUNA</strong>${pendingTransfer.raised ? `<small>Raised to the relay minimum for ${pendingTransfer.inputs} inputs</small>` : ""}</div><div class="stat"><span>Spendable after</span><strong>${escape(formatIuna(Math.max(0, spendable)))} IUNA</strong></div></div><div class="actions"><button data-action="cancel-transfer">Cancel</button><button class="primary" data-action="confirm-transfer">Sign and send</button></div>`);
+  app.innerHTML = shell(`<h1>Confirm transfer</h1><p>Check the full recipient address. Ledger transactions cannot be reversed.</p><div class="address"><span class="label">Recipient</span><code>${escape(pendingTransfer.recipient)}</code></div><div class="stats"><div class="stat"><span>Amount</span><strong>${escape(formatIuna(pendingTransfer.amount))} IUNA</strong></div><div class="stat"><span>Fee</span><strong>${escape(formatIuna(pendingTransfer.fee))} IUNA</strong>${pendingTransfer.leftover ? `<small>Includes ${escape(formatIuna(pendingTransfer.leftover))} IUNA of change, too little to send back</small>` : pendingTransfer.raised ? `<small>Raised to the relay minimum for ${pendingTransfer.inputs} inputs</small>` : ""}</div><div class="stat"><span>Spendable after</span><strong>${escape(formatIuna(Math.max(0, spendable)))} IUNA</strong></div></div><div class="actions"><button data-action="cancel-transfer">Cancel</button><button class="primary" data-action="confirm-transfer">Sign and send</button></div>`);
 }
 
 const ACTIVITY_LABELS = {
@@ -535,7 +535,7 @@ app.addEventListener("submit", async (event) => {
       if (amount <= 0) throw new Error("Enter an amount above zero");
       if (amount + fee > Number(view.spendable_balance)) throw new Error("Amount plus fee exceeds the spendable balance");
       const plan = planTransfer({ utxos: view.utxos, amount, fee });
-      pendingTransfer = { recipient, amount, fee: plan.fee, raised: plan.raised, inputs: plan.selected.length };
+      pendingTransfer = { recipient, amount, fee: plan.fee, raised: plan.raised, leftover: plan.leftover, inputs: plan.selected.length };
       showScreen(renderConfirm);
       return;
     }

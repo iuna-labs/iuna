@@ -879,7 +879,13 @@ fn pay_round(
                 value: *amount,
             })
             .collect::<Vec<_>>();
-        match wallet.submit_payment(node, &outputs, payout_fee(outputs.len()), "This payout") {
+        match wallet.submit_payment(
+            node,
+            &outputs,
+            payout_fee(outputs.len()),
+            true,
+            "This payout",
+        ) {
             Ok(receipt) => {
                 let transaction = node.pending_transaction(&receipt.id).cloned();
                 let height = node.status().height;
@@ -1028,7 +1034,7 @@ fn settle_payouts(
     for transaction in lost {
         // Refused while the mempool is full or another spend of its inputs is pending or recently
         // mined: the next round tries again.
-        if node.submit_transaction(transaction.clone()).is_ok()
+        if node.resubmit_transaction(transaction.clone()).is_ok()
             && let Some(relay) = relay
         {
             relay.transactions(vec![transaction]);

@@ -23,7 +23,7 @@ use crate::consensus::{
 };
 
 use super::consensus_node::{
-    ChainRepository, MAX_LEDGER_TRANSACTION_BYTES, MAX_TICKET_BYTES, Node,
+    ChainRepository, MAX_LEDGER_TRANSACTION_BYTES, MAX_TICKET_BYTES, MIN_RELAY_OUTPUT_VALUE, Node,
     TICKET_REPLACEMENT_FEE_FACTOR, minimum_relay_fee,
 };
 
@@ -469,17 +469,21 @@ impl Wallet {
                 value: amount,
             }],
             fee,
+            false,
             "This transfer",
         )
     }
 
-    /// One Ledger transaction paying every output in `payments`, plus change.
-    pub fn build_payment(
+    /// One Ledger transaction paying every output in `payments`, plus change. Change too small to
+    /// relay is avoided with another input. Without one it is added to the fee if `raise_fee`
+    /// allows that, and refused otherwise.
+    fn build_payment(
         &self,
         state: &ConsensusState,
         reserved_inputs: &BTreeSet<OutPoint>,
         payments: &[Output],
         fee: Amount,
+        raise_fee: bool,
         object: &str,
     ) -> Result<Transaction> {
         if payments.is_empty() || payments.iter().any(|payment| payment.value == 0) {
@@ -489,15 +493,42 @@ impl Wallet {
             .iter()
             .try_fold(fee, |total, payment| total.checked_add(payment.value))
             .ok_or_else(|| anyhow::anyhow!("amount overflow"))?;
-        let (selected, total) = self.select_inputs(
-            state,
-            reserved_inputs,
-            required,
-            max_transaction_inputs(payments.len() + 1),
-            object,
-        )?;
+        let max_inputs = max_transaction_inputs(payments.len() + 1);
+        let select =
+            |required| self.select_inputs(state, reserved_inputs, required, max_inputs, object);
+        let (mut selected, mut total) = select(required)?;
+        if (payments.len() > 1 || total > required)
+            && payments
+                .iter()
+                .any(|payment| payment.value < MIN_RELAY_OUTPUT_VALUE)
+        {
+            bail!(
+                "{object} must send at least {} IUNA",
+                iuna_label(MIN_RELAY_OUTPUT_VALUE)
+            );
+        }
+        let too_small = |total: Amount| (1..MIN_RELAY_OUTPUT_VALUE).contains(&(total - required));
+        if too_small(total)
+            && let Some(with_change) = required.checked_add(MIN_RELAY_OUTPUT_VALUE)
+            && let Ok((more, more_total)) = select(with_change)
+        {
+            let minimum_fee = minimum_relay_fee(transaction_size(more.len(), payments.len() + 1));
+            if fee < minimum_fee {
+                bail!(
+                    "{object} needs a fee of at least {} IUNA",
+                    iuna_label(minimum_fee)
+                );
+            }
+            (selected, total) = (more, more_total);
+        }
+        if too_small(total) && !raise_fee {
+            bail!(
+                "{object} needs a fee of {} IUNA: the change is too small to send back",
+                iuna_label(fee + (total - required))
+            );
+        }
         let mut outputs = payments.to_vec();
-        if total > required {
+        if total > required && !too_small(total) {
             let change_key = self.fresh_change_key(state)?;
             outputs.push(Output {
                 owner: address_from_public_key(&change_key.verifying_key().to_bytes()),
@@ -549,16 +580,19 @@ impl Wallet {
                 value: amount,
             }],
             fee,
+            false,
             "This transfer",
         )
     }
 
-    /// Builds, signs and submits one Ledger transaction paying every output in `payments`.
+    /// Builds, signs and submits one Ledger transaction paying every output in `payments`. Change
+    /// too small to relay joins the fee only if `raise_fee` allows that.
     pub fn submit_payment<R: ChainRepository>(
         &self,
         node: &mut Node<R>,
         payments: &[Output],
         fee: Amount,
+        raise_fee: bool,
         object: &str,
     ) -> Result<SubmissionReceipt> {
         self.sync_change_cursor(node);
@@ -568,6 +602,7 @@ impl Wallet {
                 &node.reserved_inputs(),
                 payments,
                 fee,
+                raise_fee,
                 object,
             )?;
             let id = transaction.id();
@@ -1369,11 +1404,11 @@ mod tests {
             },
             Output {
                 owner: wallet.receive_address(0),
-                value: 1_000,
+                value: 1_000_000,
             },
         );
         let transaction = wallet
-            .build_transaction(&state, &BTreeSet::new(), [45; 32], 900, 1)
+            .build_transaction(&state, &BTreeSet::new(), [45; 32], 800_000, 1)
             .unwrap();
         assert_eq!(transaction.inputs[0].owner(), wallet.receive_address(0));
         assert_eq!(validate_pending_transaction(&state, &transaction), Ok(1));
@@ -1400,21 +1435,21 @@ mod tests {
     #[test]
     fn size_estimates_match_the_canonical_encoding() {
         let wallet = Wallet::from_seed(GENESIS_SEED);
-        let mut state = state_with_outputs(&wallet, &[400, 300, 200]);
+        let mut state = state_with_outputs(&wallet, &[400_000, 300_000, 200_000]);
         state.height = chain_params().transaction_v4_height + WINNER_WINDOW;
         let exact = wallet
-            .build_transaction(&state, &BTreeSet::new(), [45; 32], 899, 1)
+            .build_transaction(&state, &BTreeSet::new(), [45; 32], 899_999, 1)
             .unwrap();
         assert_eq!(exact.version, TRANSACTION_VERSION);
         assert_eq!(exact.canonical_size(), transaction_size(3, 1));
         let with_change = wallet
-            .build_transaction(&state, &BTreeSet::new(), [45; 32], 500, 1)
+            .build_transaction(&state, &BTreeSet::new(), [45; 32], 500_000, 1)
             .unwrap();
         assert_eq!(with_change.canonical_size(), transaction_size(2, 2));
         // Before activation the smaller version 3 encoding stays within the estimate.
         state.height = 0;
         let old = wallet
-            .build_transaction(&state, &BTreeSet::new(), [45; 32], 899, 1)
+            .build_transaction(&state, &BTreeSet::new(), [45; 32], 899_999, 1)
             .unwrap();
         assert_eq!(old.version, PROTOCOL_VERSION);
         assert_eq!(
@@ -1457,16 +1492,69 @@ mod tests {
     #[test]
     fn transfers_spend_the_largest_outputs_first() {
         let wallet = Wallet::from_seed(GENESIS_SEED);
-        let state = state_with_outputs(&wallet, &[5, 100, 7, 60]);
+        let state = state_with_outputs(&wallet, &[50_000, 1_000_000, 70_000, 600_000]);
         let transaction = wallet
-            .build_transaction(&state, &BTreeSet::new(), [45; 32], 120, 1)
+            .build_transaction(&state, &BTreeSet::new(), [45; 32], 1_200_000, 1)
             .unwrap();
         let spent = transaction
             .inputs
             .iter()
             .map(|input| state.utxos[&input.previous_output].value)
             .collect::<Vec<_>>();
-        assert_eq!(spent, [100, 60]);
+        assert_eq!(spent, [1_000_000, 600_000]);
+    }
+
+    #[test]
+    fn change_too_small_to_relay_takes_another_input_or_needs_a_higher_fee() {
+        let wallet = Wallet::from_seed(GENESIS_SEED);
+        let build = |values: &[Amount], amount, fee, raise_fee| {
+            let state = state_with_outputs(&wallet, values);
+            let payment = Output {
+                owner: [45; 32],
+                value: amount,
+            };
+            wallet
+                .build_payment(
+                    &state,
+                    &BTreeSet::new(),
+                    &[payment],
+                    fee,
+                    raise_fee,
+                    "This transfer",
+                )
+                .map(|transaction| {
+                    let outputs = transaction.outputs.iter().map(|output| output.value);
+                    (
+                        outputs.collect::<Vec<_>>(),
+                        validate_pending_transaction(&state, &transaction).unwrap(),
+                    )
+                })
+        };
+
+        assert_eq!(
+            build(&[1_000_000, 500_000], 950_000, 1, false).unwrap(),
+            (vec![950_000, 549_999], 1)
+        );
+        // Nobody pays more than the fee they agreed to, and the fee the error names works.
+        let error = build(&[1_000_000], 950_000, 1, false).unwrap_err();
+        assert!(format!("{error:#}").contains("needs a fee of 0.0005 IUNA"));
+        for (fee, raise_fee) in [(50_000, false), (1, true)] {
+            assert_eq!(
+                build(&[1_000_000], 950_000, fee, raise_fee).unwrap(),
+                (vec![950_000], 50_000)
+            );
+        }
+        // The seventh input takes a fee of 2 units.
+        let error = build(&[1_000_000; 7], 5_950_000, 1, true).unwrap_err();
+        assert!(format!("{error:#}").contains("fee of at least 0.00000002 IUNA"));
+        // Exactly the minimum is fine, and so is less when nothing comes back.
+        assert_eq!(
+            build(&[200_001], 100_000, 1, false).unwrap(),
+            (vec![100_000, 100_000], 1)
+        );
+        assert_eq!(build(&[10], 9, 1, false).unwrap(), (vec![9], 1));
+        let error = build(&[1_000_000], 99_999, 1, true).unwrap_err();
+        assert!(format!("{error:#}").contains("at least 0.001 IUNA"));
     }
 
     #[test]
@@ -2049,7 +2137,7 @@ mod tests {
         // A Ledger transaction's inputs stay out of reach, whatever the ticket pays.
         let mut node = Node::open(MemoryRepository::default()).unwrap();
         wallet
-            .submit_transaction(&mut node, [16; 32], 1_000, 1)
+            .submit_transaction(&mut node, [16; 32], 1_000_000, 1)
             .unwrap();
         assert!(node.submit_ticket(ticket(&node, 1_000)).is_err());
         assert_eq!(node.pending_ticket_count(), 0);

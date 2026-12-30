@@ -349,6 +349,9 @@ export function minimumRelayFee(size) {
   return Math.ceil(size / 1_000);
 }
 
+// Node relay policy: the least each output holds in a transaction with more than one output.
+export const MIN_RELAY_OUTPUT_VALUE = 100_000;
+
 function spendableByValue(utxos) {
   if (!Array.isArray(utxos)) throw new Error("Wallet outputs are unavailable; reconnect to a node first");
   // Largest first, as the node wallet spends: the fewest inputs keep the transaction small and
@@ -376,18 +379,38 @@ function selectInputs(available, required) {
   return { selected, total };
 }
 
+function isTooSmall(change) {
+  return change > 0n && change < BigInt(MIN_RELAY_OUTPUT_VALUE);
+}
+
 // The inputs a transfer spends and the fee it pays: at least `fee`, raised to the relay minimum
 // for its size. A higher fee can need another input, so this repeats until the fee covers it.
+// Change too small to relay is avoided with another input, or else added to the fee as `leftover`.
 export function planTransfer({ utxos, amount, fee }) {
   if (amount <= 0 || fee < 0) throw new Error("Amount must be positive and fee cannot be negative");
   const available = spendableByValue(utxos);
+  // Relayed only when nothing comes back.
+  const tiny = amount < MIN_RELAY_OUTPUT_VALUE;
   let paid = fee;
   for (;;) {
     const required = BigInt(amount) + BigInt(paid);
-    const { selected, total } = selectInputs(available, required);
-    const outputs = total > required ? 2 : 1;
+    let { selected, total } = selectInputs(available, required);
+    if (!tiny && isTooSmall(total - required)) {
+      try {
+        ({ selected, total } = selectInputs(available, required + BigInt(MIN_RELAY_OUTPUT_VALUE)));
+      } catch {
+        // Nothing left to add, so the remainder joins the fee.
+      }
+    }
+    const leftover = !tiny && isTooSmall(total - required) ? Number(total - required) : 0;
+    const outputs = total > required && !leftover ? 2 : 1;
     const minimum = minimumRelayFee(transactionSize(selected.length, outputs));
-    if (paid >= minimum) return { selected, total, fee: paid, raised: paid > fee };
+    if (paid + leftover >= minimum) {
+      if (tiny && total > required) {
+        throw new Error(`This transfer must send at least ${formatIuna(MIN_RELAY_OUTPUT_VALUE)} IUNA`);
+      }
+      return { selected, total, fee: paid + leftover, raised: paid + leftover > fee, leftover };
+    }
     paid = minimum;
   }
 }
@@ -408,6 +431,7 @@ export async function buildSignedTransaction({ wallet, utxos, recipient, amount,
   if (recipientAddress.length !== 32) throw new Error("Recipient must be a 64-character address");
   const plan = planTransfer({ utxos, amount, fee });
   // The fee was confirmed by the user; raising it here would sign something they never saw.
+  if (plan.leftover) throw new Error(`The fee must be ${formatIuna(plan.fee)} IUNA, as the change is too small to send back`);
   if (plan.raised) throw new Error(`The fee is below the relay minimum of ${formatIuna(plan.fee)} IUNA for this transaction`);
   const { selected, total } = plan;
   const required = BigInt(amount) + BigInt(fee);

@@ -142,12 +142,18 @@ Every node mempool, for all submission paths, applies a relay policy on top of
 consensus: a Ledger transaction must pay at least `1` unit per started `1,000`
 canonical bytes. A typical transaction therefore needs a fee of `0.00000001
 IUNA`. Free transactions are refused instead of filling the mempool, before
-their signatures are checked. A transaction larger than a Ledger block or a
-ticket larger than a Heartbeat block is refused outright, since it could never
-be mined. A full
-mempool (`10,000` transactions or `32 MiB` of transactions, or `4,096`
-tickets) only admits an object that pays more per byte than the cheapest
-entries it then replaces to make room. A ticket may also replace pending tickets
+their signatures are checked. In a transaction with more than one output, each
+output must hold at least `100,000` units (`0.001 IUNA`), because every node
+keeps each unspent output in memory. A transaction with a single output may hold
+less, so any balance can still be spent. Both wallets avoid smaller change by
+spending another output. When there is none, the remainder has to go to the fee:
+the browser wallet shows that before signing, the node wallet refuses the
+transfer and names the fee it needs, and pool payouts add it.
+A transaction larger than a Ledger block or a ticket larger than a Heartbeat
+block is refused outright, since it could never be mined. A full mempool
+(`10,000` transactions or `32 MiB` of transactions, or `4,096` tickets) only
+admits an object that pays more per byte than the cheapest entries it then
+replaces to make room. A ticket may also replace pending tickets
 that spend the same inputs when it pays at least twice their combined fee and
 more per byte; it never replaces a Ledger transaction. Heartbeat templates
 take pending tickets by fee per byte, highest first. A Ledger block takes pending

@@ -4929,7 +4929,13 @@ mod tests {
             async move {
                 let node = state.node.lock().await;
                 wallet
-                    .build_transaction(node.chain().tip(), &node.reserved_inputs(), [7; 32], 1, fee)
+                    .build_transaction(
+                        node.chain().tip(),
+                        &node.reserved_inputs(),
+                        [7; 32],
+                        1_000_000,
+                        fee,
+                    )
                     .unwrap()
             }
         };
@@ -5091,8 +5097,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(activity["pending"][0]["kind"], "sent");
-        // One unit goes to the recipient and one to the fee; change remains ours.
-        assert_eq!(activity["pending"][0]["amount"], 2);
+        // The amount for the recipient plus one unit of fee; change remains ours.
+        assert_eq!(activity["pending"][0]["amount"], 1_000_001);
         assert_eq!(activity["tip_timestamp"], view["tip_timestamp"]);
         assert_eq!(activity["next_before_height"], serde_json::Value::Null);
 
