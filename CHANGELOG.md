@@ -5,6 +5,12 @@ from the Git history and Conventional Commit titles by `deployment.sh`.
 
 ## [Unreleased]
 
+## [0.6.51] - 2026-12-30
+
+### Added
+
+- require 0.001 IUNA per output
+
 ## [0.6.50] - 2026-12-30
 
 ### Fixed
